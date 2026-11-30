@@ -186,6 +186,7 @@ export const menuRoutePermissions: { path: string; permission: UserPermission }[
 	{ path: '/modul-ajar', permission: 'administrasi_modul_ajar' },
 	{ path: '/catatan-wali-kelas', permission: 'administrasi_catatan_wali_kelas' },
 	{ path: '/nilai-akhir', permission: 'administrasi_rekap_nilai' },
+	{ path: '/rekap-sas', permission: 'administrasi_rekap_nilai' },
 	{ path: '/rekap-keasramaan', permission: 'administrasi_rekap_keasramaan' },
 	{ path: '/keputusan', permission: 'administrasi_keputusan' },
 	{ path: '/buku-tamu', permission: 'administrasi_buku_tamu' },

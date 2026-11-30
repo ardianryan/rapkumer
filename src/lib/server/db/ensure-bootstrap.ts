@@ -32,6 +32,7 @@ import { ensureMenuVisibilitySchema } from './ensure-menu-visibility';
 import { ensureAkasSettingsSchema } from './ensure-akas-settings';
 import { ensureScholargateSettingsSchema } from './ensure-scholargate-settings';
 import { ensureEraporSchema } from './ensure-erapor';
+import { ensureSimjarSchema } from './ensure-simjar';
 import { resetEnsuredSchemas } from './ensure-helper';
 
 let startupEnsuresDone = false;
@@ -85,6 +86,7 @@ export async function runStartupEnsures() {
 			await ensureAkasSettingsSchema();
 			await ensureScholargateSettingsSchema();
 			await ensureEraporSchema();
+			await ensureSimjarSchema();
 			startupEnsuresDone = true;
 		} finally {
 			startupEnsuresPromise = null;

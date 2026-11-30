@@ -121,6 +121,11 @@ export const appMenuItems: MenuItem[] = [
 				tags: ['kirim', 'matev', 'nilai', 'dapodik']
 			},
 			{
+				title: 'Rekap Nilai SAS',
+				path: '/rekap-sas',
+				tags: ['sas', 'simjar', 'ujian', 'rekap', 'nilai']
+			},
+			{
 				title: 'Rekap Keasramaan',
 				path: '/rekap-keasramaan',
 				tags: ['keasramaan', 'leger']
@@ -221,6 +226,7 @@ export const dockMetaByPath: Record<string, { label: string; icon: IconName }> =
 	'/jurnal-mengajar': { label: 'Jurnal', icon: 'activity' },
 	'/catatan-wali-kelas': { label: 'Catatan', icon: 'edit' },
 	'/nilai-akhir': { label: 'Nilai', icon: 'table' },
+	'/rekap-sas': { label: 'SAS', icon: 'table' },
 	'/rekap-keasramaan': { label: 'Asrama', icon: 'table' },
 	'/keputusan': { label: 'Keputusan', icon: 'percent' },
 	'/buku-tamu': { label: 'Tamu', icon: 'coffee' },

@@ -2149,3 +2149,64 @@ export const tableEraporSyncLogs = pgTable(
 	},
 	(table) => [index('erapor_sync_logs_sekolah_idx').on(table.sekolahId)]
 );
+
+/**
+ * Pengaturan koneksi API Rekap Nilai SIMJAR per sekolah
+ */
+export const tableSimjarSettings = pgTable('simjar_settings', {
+	id: serial().primaryKey(),
+	sekolahId: integer()
+		.references(() => tableSekolah.id, { onDelete: 'cascade' })
+		.notNull()
+		.unique(),
+	baseUrl: text().notNull().default(''),
+	apiToken: text().notNull().default(''),
+	lastSyncAt: text(),
+	lastJenisUjianId: text(),
+	...audit
+});
+
+/**
+ * Tabel staging nilai hasil ujian dari SIMJAR (Sesi 1 + Sesi 2 menyatu per jenis_ujian_id, nisn, mapel_id)
+ */
+export const tableSimjarNilaiStaging = pgTable(
+	'simjar_nilai_staging',
+	{
+		id: serial().primaryKey(),
+		sekolahId: integer()
+			.references(() => tableSekolah.id, { onDelete: 'cascade' })
+			.notNull(),
+		jenisUjianId: text().notNull(),
+		jenisUjianKode: text(),
+		jenisUjianNama: text(),
+		ujianId: text(),
+		namaUjian: text(),
+		pesertaId: text(),
+		nisn: text().notNull(),
+		noPeserta: text(),
+		username: text(),
+		namaPeserta: text().notNull(),
+		tingkat: text(),
+		kelas: text(),
+		sesi: text(),
+		mapelId: text().notNull(),
+		kodeMapel: text(),
+		namaMapel: text(),
+		status: text(),
+		nilaiPg: real().default(0),
+		nilaiEsai: real().default(0),
+		nilaiTotal: real().default(0),
+		soalBenar: integer().default(0),
+		soalSalah: integer().default(0),
+		kosong: integer().default(0),
+		waktuMulai: text(),
+		waktuSelesai: text(),
+		simjarUpdatedAt: text(),
+		...audit
+	},
+	(table) => [
+		unique().on(table.sekolahId, table.jenisUjianId, table.nisn, table.mapelId),
+		index('simjar_staging_sekolah_kelas_idx').on(table.sekolahId, table.tingkat, table.kelas),
+		index('simjar_staging_sekolah_mapel_idx').on(table.sekolahId, table.kodeMapel)
+	]
+);
