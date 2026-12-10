@@ -4,9 +4,10 @@ import { tableEraporMapelGabungCache } from '$lib/server/db/schema';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
 import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
 import {
-	buildFallbackDescription,
 	clampDescription400,
-	loadKelasSepuluhMapelGabungData
+	loadKelasSepuluhMapelGabungData,
+	loadMapelGabungTemplates,
+	resolveDescriptionForScore
 } from '$lib/server/erapor/mapel-gabung';
 import { and, eq } from 'drizzle-orm';
 
@@ -67,10 +68,17 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			);
 		}
 
+		const templates = await loadMapelGabungTemplates(
+			auth.sekolah.id,
+			group.mata_pelajaran_id,
+			semesterId,
+			group.nm_mapel
+		);
+
 		const payloads = readyRows.map((r) => {
 			const deskripsi = r.deskripsi.trim()
 				? clampDescription400(r.deskripsi)
-				: buildFallbackDescription(group.nm_mapel, r.nilaiRataRata!);
+				: resolveDescriptionForScore(r.nilaiRataRata!, templates);
 			return {
 				muridId: r.muridId,
 				payload: {

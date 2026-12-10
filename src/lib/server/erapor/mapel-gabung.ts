@@ -2,11 +2,13 @@ import db from '$lib/server/db';
 import {
 	tableAsesmenSumatif,
 	tableEraporMapelGabungCache,
+	tableEraporMapelGabungTemplates,
 	tableEraporMapMapel,
 	tableKelas,
 	tableMataPelajaran,
 	tableMurid,
-	tableNilaiAkhirMapel
+	tableNilaiAkhirMapel,
+	tableTujuanPembelajaran
 } from '$lib/server/db/schema';
 import { resolveSekolahAcademicContext } from '$lib/server/db/academic';
 import { getAiSettings, withAi429Retry } from '$lib/server/ai';
@@ -163,6 +165,25 @@ export interface StudentMapelGabungRow {
 	lastSyncedAt: string | null;
 }
 
+export interface ClassMapelGabungMonitoring {
+	kelasId: number;
+	kelasNama: string;
+	totalMurid: number;
+	muridLengkapNilai: number;
+	muridAdaNilai: number;
+	muridTerkirim: number;
+	persentase: number;
+	status: 'complete' | 'incomplete';
+	mapelAsalStats: Array<{
+		mataPelajaranId: number;
+		namaMapel: string;
+		guruNama: string | null;
+		terisi: number;
+		totalMurid: number;
+		persentase: number;
+	}>;
+}
+
 export async function loadKelasSepuluhMapelGabungData(params: {
 	sekolahId: number;
 	eraporMapelId: number;
@@ -173,6 +194,7 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 	groups: EraporMapelGabungGroup[];
 	fromBridge: boolean;
 	kelasList: Array<{ id: number; nama: string; fase: string | null }>;
+	monitoring: ClassMapelGabungMonitoring[];
 	rows: StudentMapelGabungRow[];
 }> {
 	const { rules, fromBridge } = await getMapelGabungRules(params.sekolahId);
@@ -193,24 +215,22 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 	});
 
 	const kelasSepuluh = allKelas.filter((k) => isKelasSepuluh(k.nama, k.fase));
-	const targetKelas = params.kelasId
-		? kelasSepuluh.filter((k) => k.id === params.kelasId)
-		: kelasSepuluh;
-	const targetKelasIds = targetKelas.map((k) => k.id);
+	const allKelasXIds = kelasSepuluh.map((k) => k.id);
 
-	if (targetKelasIds.length === 0 || !group) {
-		return { group, groups, fromBridge, kelasList: kelasSepuluh, rows: [] };
+	if (allKelasXIds.length === 0 || !group) {
+		return { group, groups, fromBridge, kelasList: kelasSepuluh, monitoring: [], rows: [] };
 	}
 
 	const [muridRows, mapelRows, mapMapels, cachedRows] = await Promise.all([
 		db.query.tableMurid.findMany({
 			columns: { id: true, nama: true, nisn: true, kelasId: true },
-			where: inArray(tableMurid.kelasId, targetKelasIds),
+			where: inArray(tableMurid.kelasId, allKelasXIds),
 			orderBy: asc(tableMurid.nama)
 		}),
 		db.query.tableMataPelajaran.findMany({
 			columns: { id: true, kelasId: true, nama: true },
-			where: inArray(tableMataPelajaran.kelasId, targetKelasIds)
+			with: { pengampu: { columns: { nama: true } } },
+			where: inArray(tableMataPelajaran.kelasId, allKelasXIds)
 		}),
 		db.query.tableEraporMapMapel.findMany({
 			where: eq(tableEraporMapMapel.sekolahId, params.sekolahId)
@@ -241,8 +261,8 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 		mapMapels.map((m) => [normName(m.siakadMapelNama), Number(m.eraporMapelId)])
 	);
 
-	// Map (kelasId, eraporAsalMapelId) -> siakad mataPelajaranId
-	const siakadMapelByKelasAndEraporId = new Map<string, number>();
+	// Map (kelasId, eraporAsalMapelId) -> { id, guruNama }
+	const siakadMapelByKelasAndEraporId = new Map<string, { id: number; guruNama: string | null }>();
 	for (const m of mapelRows) {
 		const mNorm = normName(m.nama);
 		const mappedEraporId = eraporIdBySiakadNama.get(mNorm);
@@ -253,7 +273,10 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 				mNorm === asalNorm ||
 				mNorm.includes(asalNorm)
 			) {
-				siakadMapelByKelasAndEraporId.set(`${m.kelasId}::${asal.mata_pelajaran_id}`, m.id);
+				siakadMapelByKelasAndEraporId.set(`${m.kelasId}::${asal.mata_pelajaran_id}`, {
+					id: m.id,
+					guruNama: m.pengampu?.nama ?? null
+				});
 			}
 		}
 	}
@@ -261,24 +284,24 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 	const lockedByKey = new Map(lockedRows.map((r) => [`${r.muridId}::${r.mataPelajaranId}`, r]));
 	const sumatifByKey = new Map(sumatifRows.map((r) => [`${r.muridId}::${r.mataPelajaranId}`, r]));
 	const cacheByMuridId = new Map(cachedRows.map((c) => [c.muridId, c]));
-	const kelasById = new Map(targetKelas.map((k) => [k.id, k.nama]));
+	const kelasById = new Map(kelasSepuluh.map((k) => [k.id, k.nama]));
 
-	const rows: StudentMapelGabungRow[] = muridRows.map((murid) => {
+	const allRows: StudentMapelGabungRow[] = muridRows.map((murid) => {
 		const kelasNama = kelasById.get(murid.kelasId ?? 0) ?? '-';
 		const mapelAsalDetails: MapelAsalDetail[] = [];
 		const missingSubjects: string[] = [];
 		const validScores: number[] = [];
 
 		for (const asal of group.mapel_asal) {
-			const siakadMapelId = siakadMapelByKelasAndEraporId.get(
+			const matchedMapel = siakadMapelByKelasAndEraporId.get(
 				`${murid.kelasId}::${asal.mata_pelajaran_id}`
 			);
 			let nilai: number | null = null;
 			let deskripsiGuru = '';
 
-			if (siakadMapelId) {
-				const locked = lockedByKey.get(`${murid.id}::${siakadMapelId}`);
-				const sumatif = sumatifByKey.get(`${murid.id}::${siakadMapelId}`);
+			if (matchedMapel) {
+				const locked = lockedByKey.get(`${murid.id}::${matchedMapel.id}`);
+				const sumatif = sumatifByKey.get(`${murid.id}::${matchedMapel.id}`);
 				const raw =
 					typeof locked?.nilaiAkhir === 'number'
 						? locked.nilaiAkhir
@@ -326,7 +349,55 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 		};
 	});
 
-	return { group, groups, fromBridge, kelasList: kelasSepuluh, rows };
+	// Build per-class monitoring across all Kelas X
+	const rowsByKelasId = new Map<number, StudentMapelGabungRow[]>();
+	for (const r of allRows) {
+		const list = rowsByKelasId.get(r.kelasId) ?? [];
+		list.push(r);
+		rowsByKelasId.set(r.kelasId, list);
+	}
+
+	const monitoring: ClassMapelGabungMonitoring[] = kelasSepuluh.map((kelas) => {
+		const classRows = rowsByKelasId.get(kelas.id) ?? [];
+		const totalMurid = classRows.length;
+		const muridLengkapNilai = classRows.filter((r) => r.missingSubjects.length === 0).length;
+		const muridAdaNilai = classRows.filter((r) => r.nilaiRataRata !== null).length;
+		const muridTerkirim = classRows.filter((r) => Boolean(r.lastSyncedAt)).length;
+		const persentase = totalMurid > 0 ? Math.round((muridLengkapNilai / totalMurid) * 100) : 0;
+
+		const mapelAsalStats = group.mapel_asal.map((asal) => {
+			const matched = siakadMapelByKelasAndEraporId.get(`${kelas.id}::${asal.mata_pelajaran_id}`);
+			const terisi = classRows.filter((r) =>
+				r.mapelAsalDetails.some(
+					(d) => d.mataPelajaranId === asal.mata_pelajaran_id && d.nilai !== null
+				)
+			).length;
+			return {
+				mataPelajaranId: asal.mata_pelajaran_id,
+				namaMapel: asal.nm_mapel,
+				guruNama: matched?.guruNama ?? null,
+				terisi,
+				totalMurid,
+				persentase: totalMurid > 0 ? Math.round((terisi / totalMurid) * 100) : 0
+			};
+		});
+
+		return {
+			kelasId: kelas.id,
+			kelasNama: kelas.nama,
+			totalMurid,
+			muridLengkapNilai,
+			muridAdaNilai,
+			muridTerkirim,
+			persentase,
+			status: totalMurid > 0 && muridLengkapNilai === totalMurid ? 'complete' : 'incomplete',
+			mapelAsalStats
+		};
+	});
+
+	const rows = params.kelasId ? allRows.filter((r) => r.kelasId === params.kelasId) : allRows;
+
+	return { group, groups, fromBridge, kelasList: kelasSepuluh, monitoring, rows };
 }
 
 const SYSTEM_PROMPT = `Anda adalah asisten kurikulum SMA untuk penyusunan narasi capaian rapor Kurikulum Merdeka.
@@ -339,6 +410,406 @@ ATURAN WAJIB:
    - Kalimat 2: Rangkum aspek yang masih perlu ditingkatkan atau didampingi (jika tidak ada catatan kurang, tulis dorongan penguatan konsistensi belajar).
 3. Jangan membuat daftar bullet/angka, jangan menyebut nama siswa atau nama guru, jangan mengulang-ulang frasa yang sama, dan pastikan kalimat terakhir diakhiri tanda titik secara utuh.
 4. Outputkan HANYA teks deskripsi jadinya saja (tanpa tanda kutip, tanpa label, tanpa pembuka/penutup).`;
+
+export interface TierTemplatesData {
+	minSangatBaik: number;
+	minBaik: number;
+	minCukup: number;
+	sangatBaik: string;
+	baik: string;
+	cukup: string;
+	perluPendampingan: string;
+	isStored: boolean;
+}
+
+export function buildDefaultTierTemplates(groupName: string): Omit<TierTemplatesData, 'isStored'> {
+	const shortGroup = groupName.includes('IPA')
+		? 'IPA'
+		: groupName.includes('IPS')
+			? 'IPS'
+			: groupName;
+	const bidang =
+		shortGroup === 'IPA'
+			? 'Biologi, Fisika, dan Kimia'
+			: shortGroup === 'IPS'
+				? 'Geografi, Sejarah, Sosiologi, dan Ekonomi'
+				: groupName;
+
+	return {
+		minSangatBaik: 88,
+		minBaik: 80,
+		minCukup: 70,
+		sangatBaik: clampDescription400(
+			`Menunjukkan penguasaan yang sangat baik dalam memahami konsep esensial, menganalisis fenomena, serta menerapkan prinsip keilmuan lintas bidang ${bidang}. Pertahankan ketekunan belajar dan terus kembangkan daya nalar kritis pada pemecahan masalah kompleks.`
+		),
+		baik: clampDescription400(
+			`Menunjukkan penguasaan yang baik terhadap konsep dasar dan penerapan materi pada rumpun ${shortGroup} (${bidang}). Perlu penguatan pada ketelitian analisis data serta pendalaman konsep untuk mencapai hasil yang lebih optimal.`
+		),
+		cukup: clampDescription400(
+			`Menunjukkan penguasaan yang cukup dalam memahami konsep fundamental pada rumpun ${shortGroup} (${bidang}). Perlu peningkatan konsistensi belajar serta pendampingan dalam menghubungkan teori dengan studi kasus.`
+		),
+		perluPendampingan: clampDescription400(
+			`Memerlukan pendampingan lebih lanjut dalam memahami konsep-konsep dasar lintas mata pelajaran ${bidang}. Disarankan untuk memperbanyak latihan terstruktur dan konsultasi rutin bersama guru pengampu.`
+		)
+	};
+}
+
+export function resolveTierKey(
+	nilai: number,
+	thresholds: Pick<TierTemplatesData, 'minSangatBaik' | 'minBaik' | 'minCukup'>
+): 'sangatBaik' | 'baik' | 'cukup' | 'perluPendampingan' {
+	if (nilai >= thresholds.minSangatBaik) return 'sangatBaik';
+	if (nilai >= thresholds.minBaik) return 'baik';
+	if (nilai >= thresholds.minCukup) return 'cukup';
+	return 'perluPendampingan';
+}
+
+export function resolveDescriptionForScore(nilai: number, templates: TierTemplatesData): string {
+	const key = resolveTierKey(nilai, templates);
+	return clampDescription400(templates[key]);
+}
+
+export async function loadMapelGabungTemplates(
+	sekolahId: number,
+	eraporMapelId: number,
+	semesterId: string,
+	groupName: string
+): Promise<TierTemplatesData> {
+	const defaults = buildDefaultTierTemplates(groupName);
+	const row = await db.query.tableEraporMapelGabungTemplates.findFirst({
+		where: and(
+			eq(tableEraporMapelGabungTemplates.sekolahId, sekolahId),
+			eq(tableEraporMapelGabungTemplates.eraporMapelId, eraporMapelId),
+			eq(tableEraporMapelGabungTemplates.semesterId, semesterId)
+		)
+	});
+
+	if (!row) {
+		return { ...defaults, isStored: false };
+	}
+
+	return {
+		minSangatBaik: Number(row.minSangatBaik ?? defaults.minSangatBaik),
+		minBaik: Number(row.minBaik ?? defaults.minBaik),
+		minCukup: Number(row.minCukup ?? defaults.minCukup),
+		sangatBaik: row.templateSangatBaik?.trim() || defaults.sangatBaik,
+		baik: row.templateBaik?.trim() || defaults.baik,
+		cukup: row.templateCukup?.trim() || defaults.cukup,
+		perluPendampingan: row.templatePerluPendampingan?.trim() || defaults.perluPendampingan,
+		isStored: true
+	};
+}
+
+export async function saveMapelGabungTemplates(
+	sekolahId: number,
+	eraporMapelId: number,
+	semesterId: string,
+	input: Omit<TierTemplatesData, 'isStored'>
+): Promise<TierTemplatesData> {
+	const payload = {
+		minSangatBaik: Number(input.minSangatBaik) || 88,
+		minBaik: Number(input.minBaik) || 80,
+		minCukup: Number(input.minCukup) || 70,
+		templateSangatBaik: clampDescription400(input.sangatBaik),
+		templateBaik: clampDescription400(input.baik),
+		templateCukup: clampDescription400(input.cukup),
+		templatePerluPendampingan: clampDescription400(input.perluPendampingan),
+		updatedAt: new Date().toISOString()
+	};
+
+	const existing = await db.query.tableEraporMapelGabungTemplates.findFirst({
+		where: and(
+			eq(tableEraporMapelGabungTemplates.sekolahId, sekolahId),
+			eq(tableEraporMapelGabungTemplates.eraporMapelId, eraporMapelId),
+			eq(tableEraporMapelGabungTemplates.semesterId, semesterId)
+		)
+	});
+
+	if (existing) {
+		await db
+			.update(tableEraporMapelGabungTemplates)
+			.set(payload)
+			.where(eq(tableEraporMapelGabungTemplates.id, existing.id));
+	} else {
+		await db.insert(tableEraporMapelGabungTemplates).values({
+			sekolahId,
+			eraporMapelId,
+			semesterId,
+			...payload
+		});
+	}
+
+	return {
+		minSangatBaik: payload.minSangatBaik,
+		minBaik: payload.minBaik,
+		minCukup: payload.minCukup,
+		sangatBaik: payload.templateSangatBaik,
+		baik: payload.templateBaik,
+		cukup: payload.templateCukup,
+		perluPendampingan: payload.templatePerluPendampingan,
+		isStored: true
+	};
+}
+
+export async function generateTierTemplatesWithAi(params: {
+	user: { id: number; type: string };
+	sekolahId: number;
+	eraporMapelId: number;
+	semesterId: string;
+	group: EraporMapelGabungGroup;
+	thresholds?: Pick<TierTemplatesData, 'minSangatBaik' | 'minBaik' | 'minCukup'>;
+}): Promise<{ templates: TierTemplatesData; sumber: 'ai' | 'fallback' }> {
+	const thresholds = params.thresholds ?? {
+		minSangatBaik: 88,
+		minBaik: 80,
+		minCukup: 70
+	};
+	const defaults = buildDefaultTierTemplates(params.group.nm_mapel);
+
+	// Gather concise unique TP topics from Kelas X mapel_asal as material context
+	const academic = await resolveSekolahAcademicContext(params.sekolahId);
+	const allKelas = await db.query.tableKelas.findMany({
+		columns: { id: true, nama: true, fase: true },
+		where: academic?.activeSemesterId
+			? and(
+					eq(tableKelas.sekolahId, params.sekolahId),
+					eq(tableKelas.semesterId, academic.activeSemesterId)
+				)
+			: eq(tableKelas.sekolahId, params.sekolahId)
+	});
+	const kelasXIds = allKelas.filter((k) => isKelasSepuluh(k.nama, k.fase)).map((k) => k.id);
+
+	const topicsByAsal = new Map<string, string[]>();
+	if (kelasXIds.length > 0) {
+		const mapelRows = await db.query.tableMataPelajaran.findMany({
+			columns: { id: true, nama: true },
+			where: inArray(tableMataPelajaran.kelasId, kelasXIds)
+		});
+		const matchedIdsByAsal = new Map<string, number[]>();
+		for (const asal of params.group.mapel_asal) {
+			const asalNorm = normName(asal.nm_mapel);
+			const ids = mapelRows
+				.filter((m) => {
+					const mn = normName(m.nama);
+					return mn === asalNorm || mn.includes(asalNorm);
+				})
+				.map((m) => m.id);
+			if (ids.length > 0) matchedIdsByAsal.set(asal.nm_mapel, ids);
+		}
+		const allMatchedIds = Array.from(matchedIdsByAsal.values()).flat();
+		if (allMatchedIds.length > 0) {
+			const tpRows = await db.query.tableTujuanPembelajaran.findMany({
+				columns: { mataPelajaranId: true, deskripsi: true },
+				where: inArray(tableTujuanPembelajaran.mataPelajaranId, allMatchedIds)
+			});
+			for (const [asalName, ids] of matchedIdsByAsal.entries()) {
+				const idSet = new Set(ids);
+				const uniqueTps = Array.from(
+					new Set(
+						tpRows
+							.filter((tp) => idSet.has(tp.mataPelajaranId))
+							.map((tp) => tp.deskripsi.trim())
+							.filter(Boolean)
+					)
+				).slice(0, 5);
+				if (uniqueTps.length > 0) topicsByAsal.set(asalName, uniqueTps);
+			}
+		}
+	}
+
+	const aiSettings = await getAiSettings(params.user);
+	if (!aiSettings) {
+		const saved = await saveMapelGabungTemplates(
+			params.sekolahId,
+			params.eraporMapelId,
+			params.semesterId,
+			{ ...defaults, ...thresholds }
+		);
+		return { templates: saved, sumber: 'fallback' };
+	}
+
+	const topicContext =
+		topicsByAsal.size > 0
+			? Array.from(topicsByAsal.entries())
+					.map(([name, tps]) => `- ${name}: ${tps.join('; ')}`)
+					.join('\n')
+			: params.group.mapel_asal.map((a) => `- ${a.nm_mapel}`).join('\n');
+
+	const systemInstruction = `Anda adalah asisten kurikulum SMA penyusun narasi rapor Kurikulum Merdeka yang ringkas, akademis, dan objektif.
+Buatlah 4 template deskripsi rapor seragam berdasarkan rentang nilai untuk rumpun mapel Kelas X.
+ATURAN WAJIB:
+1. Setiap template HARUS 220–380 karakter (DILARANG melebihi 400 karakter).
+2. Tulis 2 kalimat utuh Bahasa Indonesia baku sudut pandang guru ("Menunjukkan penguasaan...", "Perlu penguatan..." / "Memerlukan pendampingan..."), tanpa menyebut nama siswa/guru, tanpa bullet/angka.
+3. Jawab HANYA JSON valid dengan format persis:
+{"sangat_baik":"...","baik":"...","cukup":"...","perlu_pendampingan":"..."}`;
+
+	const userPrompt = `Rumpun Mapel: ${params.group.nm_mapel}
+Konteks materi/TP sekolah:
+${topicContext}
+
+Rentang nilai:
+- sangat_baik: >= ${thresholds.minSangatBaik}
+- baik: ${thresholds.minBaik} - ${thresholds.minSangatBaik - 0.01}
+- cukup: ${thresholds.minCukup} - ${thresholds.minBaik - 0.01}
+- perlu_pendampingan: < ${thresholds.minCukup}`;
+
+	const base = (aiSettings.baseUrl || 'https://generativelanguage.googleapis.com').replace(
+		/\/+$/,
+		''
+	);
+	const isGeminiNative = base.includes('generativelanguage.googleapis.com');
+
+	try {
+		const rawText = await withAi429Retry(async () => {
+			const controller = new AbortController();
+			const timer = setTimeout(() => controller.abort(), 30_000);
+			try {
+				const res = isGeminiNative
+					? await fetch(`${base}/v1beta/models/${aiSettings.model}:generateContent`, {
+							method: 'POST',
+							headers: {
+								'Content-Type': 'application/json',
+								'x-goog-api-key': aiSettings.apiKey
+							},
+							signal: controller.signal,
+							body: JSON.stringify({
+								systemInstruction: { parts: [{ text: systemInstruction }] },
+								contents: [{ parts: [{ text: userPrompt }] }],
+								generationConfig: { responseMimeType: 'application/json' }
+							})
+						})
+					: await fetch(`${base}/chat/completions`, {
+							method: 'POST',
+							headers: {
+								'Content-Type': 'application/json',
+								Authorization: `Bearer ${aiSettings.apiKey}`
+							},
+							signal: controller.signal,
+							body: JSON.stringify({
+								model: aiSettings.model,
+								messages: [
+									{ role: 'system', content: systemInstruction },
+									{ role: 'user', content: userPrompt }
+								]
+							})
+						});
+
+				if (!res.ok) {
+					const err = new Error(`AI HTTP ${res.status}`) as Error & { status?: number };
+					err.status = res.status;
+					throw err;
+				}
+				const json = (await res.json()) as {
+					candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+					choices?: Array<{ message?: { content?: string } }>;
+				};
+				const text = isGeminiNative
+					? json.candidates?.[0]?.content?.parts?.[0]?.text
+					: json.choices?.[0]?.message?.content;
+				if (!text?.trim()) throw new Error('Empty AI response');
+				return text.trim();
+			} finally {
+				clearTimeout(timer);
+			}
+		});
+
+		const cleaned = rawText
+			.replace(/^```(?:json)?/i, '')
+			.replace(/```$/, '')
+			.trim();
+		const parsed = JSON.parse(cleaned) as Record<string, string>;
+
+		const saved = await saveMapelGabungTemplates(
+			params.sekolahId,
+			params.eraporMapelId,
+			params.semesterId,
+			{
+				...thresholds,
+				sangatBaik: parsed.sangat_baik?.trim() || defaults.sangatBaik,
+				baik: parsed.baik?.trim() || defaults.baik,
+				cukup: parsed.cukup?.trim() || defaults.cukup,
+				perluPendampingan: parsed.perlu_pendampingan?.trim() || defaults.perluPendampingan
+			}
+		);
+		return { templates: saved, sumber: 'ai' };
+	} catch {
+		const saved = await saveMapelGabungTemplates(
+			params.sekolahId,
+			params.eraporMapelId,
+			params.semesterId,
+			{ ...defaults, ...thresholds }
+		);
+		return { templates: saved, sumber: 'fallback' };
+	}
+}
+
+export async function applyTemplatesToStudents(params: {
+	sekolahId: number;
+	eraporMapelId: number;
+	semesterId: string;
+	kelasId?: number | null;
+	preserveManual?: boolean;
+}): Promise<{ applied: number; skippedManual: number }> {
+	const { group, rows } = await loadKelasSepuluhMapelGabungData({
+		sekolahId: params.sekolahId,
+		eraporMapelId: params.eraporMapelId,
+		semesterId: params.semesterId,
+		kelasId: params.kelasId ?? null
+	});
+	if (!group) return { applied: 0, skippedManual: 0 };
+
+	const templates = await loadMapelGabungTemplates(
+		params.sekolahId,
+		group.mata_pelajaran_id,
+		params.semesterId,
+		group.nm_mapel
+	);
+
+	const nowIso = new Date().toISOString();
+	let applied = 0;
+	let skippedManual = 0;
+
+	for (const r of rows) {
+		if (r.nilaiRataRata === null) continue;
+		if (params.preserveManual !== false && r.sumber === 'manual') {
+			skippedManual += 1;
+			continue;
+		}
+		const deskripsi = resolveDescriptionForScore(r.nilaiRataRata, templates);
+		const existing = await db.query.tableEraporMapelGabungCache.findFirst({
+			where: and(
+				eq(tableEraporMapelGabungCache.sekolahId, params.sekolahId),
+				eq(tableEraporMapelGabungCache.muridId, r.muridId),
+				eq(tableEraporMapelGabungCache.eraporMapelId, group.mata_pelajaran_id),
+				eq(tableEraporMapelGabungCache.semesterId, params.semesterId)
+			)
+		});
+		if (existing) {
+			await db
+				.update(tableEraporMapelGabungCache)
+				.set({
+					nilaiRataRata: r.nilaiRataRata,
+					deskripsi,
+					sumber: templates.isStored ? 'ai' : 'fallback',
+					updatedAt: nowIso
+				})
+				.where(eq(tableEraporMapelGabungCache.id, existing.id));
+		} else {
+			await db.insert(tableEraporMapelGabungCache).values({
+				sekolahId: params.sekolahId,
+				muridId: r.muridId,
+				eraporMapelId: group.mata_pelajaran_id,
+				semesterId: params.semesterId,
+				nilaiRataRata: r.nilaiRataRata,
+				deskripsi,
+				sumber: templates.isStored ? 'ai' : 'fallback'
+			});
+		}
+		applied += 1;
+	}
+
+	return { applied, skippedManual };
+}
 
 export async function generateMapelGabungDescription(params: {
 	user: { id: number; type: string };

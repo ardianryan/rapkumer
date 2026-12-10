@@ -2164,6 +2164,30 @@ export const tableEraporMapelGabungCache = sqliteTable(
 );
 
 /**
+ * Template deskripsi per rentang nilai untuk Mapel Gabungan Kelas X (hemat token AI)
+ */
+export const tableEraporMapelGabungTemplates = sqliteTable(
+	'erapor_mapel_gabung_templates',
+	{
+		id: int().primaryKey({ autoIncrement: true }),
+		sekolahId: int()
+			.references(() => tableSekolah.id, { onDelete: 'cascade' })
+			.notNull(),
+		eraporMapelId: int().notNull(),
+		semesterId: text().notNull(),
+		minSangatBaik: real().notNull().default(88),
+		minBaik: real().notNull().default(80),
+		minCukup: real().notNull().default(70),
+		templateSangatBaik: text().notNull().default(''),
+		templateBaik: text().notNull().default(''),
+		templateCukup: text().notNull().default(''),
+		templatePerluPendampingan: text().notNull().default(''),
+		...audit
+	},
+	(table) => [unique().on(table.sekolahId, table.eraporMapelId, table.semesterId)]
+);
+
+/**
  * Pengaturan koneksi API Rekap Nilai SIMJAR per sekolah
  */
 export const tableSimjarSettings = sqliteTable('simjar_settings', {

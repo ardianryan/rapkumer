@@ -79,6 +79,22 @@ export async function ensureEraporSchema() {
 			updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
 			UNIQUE(sekolah_id, murid_id, erapor_mapel_id, semester_id)
 		)`,
-		`CREATE INDEX IF NOT EXISTS erapor_mapel_gabung_lookup_idx ON erapor_mapel_gabung_cache(sekolah_id, semester_id, erapor_mapel_id)`
+		`CREATE INDEX IF NOT EXISTS erapor_mapel_gabung_lookup_idx ON erapor_mapel_gabung_cache(sekolah_id, semester_id, erapor_mapel_id)`,
+		`CREATE TABLE IF NOT EXISTS erapor_mapel_gabung_templates (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			sekolah_id INTEGER NOT NULL REFERENCES sekolah(id) ON DELETE CASCADE,
+			erapor_mapel_id INTEGER NOT NULL,
+			semester_id TEXT NOT NULL,
+			min_sangat_baik REAL NOT NULL DEFAULT 88,
+			min_baik REAL NOT NULL DEFAULT 80,
+			min_cukup REAL NOT NULL DEFAULT 70,
+			template_sangat_baik TEXT NOT NULL DEFAULT '',
+			template_baik TEXT NOT NULL DEFAULT '',
+			template_cukup TEXT NOT NULL DEFAULT '',
+			template_perlu_pendampingan TEXT NOT NULL DEFAULT '',
+			created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(sekolah_id, erapor_mapel_id, semester_id)
+		)`
 	]);
 }

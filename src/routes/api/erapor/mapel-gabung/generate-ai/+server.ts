@@ -5,8 +5,12 @@ import { tableEraporMapelGabungCache } from '$lib/server/db/schema';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
 import { getEraporConfig } from '$lib/server/erapor/client';
 import {
+	applyTemplatesToStudents,
 	generateMapelGabungDescription,
-	loadKelasSepuluhMapelGabungData
+	generateTierTemplatesWithAi,
+	loadKelasSepuluhMapelGabungData,
+	saveMapelGabungTemplates,
+	type TierTemplatesData
 } from '$lib/server/erapor/mapel-gabung';
 import { and, eq } from 'drizzle-orm';
 
@@ -17,15 +21,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
 		await ensureEraporSchema();
 		const body = (await request.json()) as {
+			action?: 'generate_templates' | 'save_templates' | 'apply_templates' | 'generate_students';
 			eraporMapelId: number;
 			semesterId?: string;
 			kelasId?: number | null;
 			muridIds?: number[];
 			forceRegenerate?: boolean;
+			preserveManual?: boolean;
+			templates?: Omit<TierTemplatesData, 'isStored'>;
 		};
 
 		const config = await getEraporConfig(auth.sekolah.id);
 		const semesterId = body.semesterId?.trim() || config.activeSemesterId || '20261';
+		const action = body.action ?? 'generate_students';
 
 		const { group, rows } = await loadKelasSepuluhMapelGabungData({
 			sekolahId: auth.sekolah.id,
@@ -38,6 +46,73 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			return json({ error: 'Grup mapel gabungan tidak ditemukan.' }, { status: 404 });
 		}
 
+		if (action === 'generate_templates') {
+			const res = await generateTierTemplatesWithAi({
+				user: auth.user,
+				sekolahId: auth.sekolah.id,
+				eraporMapelId: group.mata_pelajaran_id,
+				semesterId,
+				group,
+				thresholds: body.templates
+					? {
+							minSangatBaik: body.templates.minSangatBaik,
+							minBaik: body.templates.minBaik,
+							minCukup: body.templates.minCukup
+						}
+					: undefined
+			});
+			return json({
+				success: true,
+				sumber: res.sumber,
+				templates: res.templates,
+				message:
+					res.sumber === 'ai'
+						? '4 template rentang nilai berhasil dibuat oleh AI (1× panggil).'
+						: 'AI belum dikonfigurasi/gagal; 4 template standar akademis disimpan sebagai fallback.'
+			});
+		}
+
+		if (action === 'save_templates') {
+			if (!body.templates) {
+				return json({ error: 'Data template wajib diisi.' }, { status: 400 });
+			}
+			const saved = await saveMapelGabungTemplates(
+				auth.sekolah.id,
+				group.mata_pelajaran_id,
+				semesterId,
+				body.templates
+			);
+			return json({
+				success: true,
+				templates: saved,
+				message: 'Template rentang nilai berhasil disimpan.'
+			});
+		}
+
+		if (action === 'apply_templates') {
+			if (body.templates) {
+				await saveMapelGabungTemplates(
+					auth.sekolah.id,
+					group.mata_pelajaran_id,
+					semesterId,
+					body.templates
+				);
+			}
+			const appliedRes = await applyTemplatesToStudents({
+				sekolahId: auth.sekolah.id,
+				eraporMapelId: group.mata_pelajaran_id,
+				semesterId,
+				kelasId: body.kelasId ?? null,
+				preserveManual: body.preserveManual !== false
+			});
+			return json({
+				success: true,
+				...appliedRes,
+				message: `Template diterapkan ke ${appliedRes.applied} siswa (${appliedRes.skippedManual} edit manual dipertahankan).`
+			});
+		}
+
+		// Single-student regeneration fallback
 		const targetSet =
 			Array.isArray(body.muridIds) && body.muridIds.length > 0 ? new Set(body.muridIds) : null;
 
