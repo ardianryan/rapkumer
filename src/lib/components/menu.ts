@@ -188,6 +188,11 @@ export const appMenuItems: MenuItem[] = [
 				tags: ['erapor', 'nilai', 'rapor', 'deskripsi']
 			},
 			{
+				title: 'Mapel Gabungan (X)',
+				path: '/erapor/mapel-gabung',
+				tags: ['erapor', 'ipa', 'ips', 'gabung', 'kelas x']
+			},
+			{
 				title: 'Sync Kehadiran & Wali',
 				path: '/erapor/sync-walas',
 				tags: ['erapor', 'kehadiran', 'catatan']

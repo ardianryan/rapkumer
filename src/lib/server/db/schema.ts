@@ -2133,6 +2133,37 @@ export const tableEraporSyncLogs = sqliteTable(
 );
 
 /**
+ * Cache deskripsi gabungan AI & manual untuk Mapel Gabungan Kelas X (IPA & IPS)
+ */
+export const tableEraporMapelGabungCache = sqliteTable(
+	'erapor_mapel_gabung_cache',
+	{
+		id: int().primaryKey({ autoIncrement: true }),
+		sekolahId: int()
+			.references(() => tableSekolah.id, { onDelete: 'cascade' })
+			.notNull(),
+		muridId: int()
+			.references(() => tableMurid.id, { onDelete: 'cascade' })
+			.notNull(),
+		eraporMapelId: int().notNull(),
+		semesterId: text().notNull(),
+		nilaiRataRata: real(),
+		deskripsi: text().notNull(),
+		sumber: text().notNull().default('ai'),
+		lastSyncedAt: text(),
+		...audit
+	},
+	(table) => [
+		unique().on(table.sekolahId, table.muridId, table.eraporMapelId, table.semesterId),
+		index('erapor_mapel_gabung_lookup_idx').on(
+			table.sekolahId,
+			table.semesterId,
+			table.eraporMapelId
+		)
+	]
+);
+
+/**
  * Pengaturan koneksi API Rekap Nilai SIMJAR per sekolah
  */
 export const tableSimjarSettings = sqliteTable('simjar_settings', {

@@ -20,6 +20,7 @@
 
 	let preview = $state<{
 		mappingReady: boolean;
+		isExcludedByMapelGabung?: boolean;
 		summary: { totalMurid: number; readyCount: number; skippedCount: number };
 		items: Array<{
 			muridId: number;
@@ -149,7 +150,11 @@
 			<button
 				type="button"
 				class="btn btn-sm btn-primary"
-				disabled={pushing || !preview || !preview.mappingReady || preview.summary.readyCount === 0}
+				disabled={pushing ||
+					!preview ||
+					!preview.mappingReady ||
+					preview.isExcludedByMapelGabung ||
+					preview.summary.readyCount === 0}
 				onclick={() => runPush('nilai')}
 			>
 				Kirim Nilai Rapor
@@ -158,7 +163,11 @@
 			<button
 				type="button"
 				class="btn btn-sm btn-secondary"
-				disabled={pushing || !preview || !preview.mappingReady || preview.summary.readyCount === 0}
+				disabled={pushing ||
+					!preview ||
+					!preview.mappingReady ||
+					preview.isExcludedByMapelGabung ||
+					preview.summary.readyCount === 0}
 				onclick={() => runPush('deskripsi')}
 			>
 				Kirim Deskripsi Capaian
@@ -167,7 +176,11 @@
 			<button
 				type="button"
 				class="btn btn-sm btn-success text-white"
-				disabled={pushing || !preview || !preview.mappingReady || preview.summary.readyCount === 0}
+				disabled={pushing ||
+					!preview ||
+					!preview.mappingReady ||
+					preview.isExcludedByMapelGabung ||
+					preview.summary.readyCount === 0}
 				onclick={() => runPush('both')}
 			>
 				Kirim Nilai & Deskripsi
@@ -177,6 +190,17 @@
 
 	{#if preview}
 		<div class="card bg-base-100 border-base-200 space-y-3 rounded-xl border p-4 shadow-xs">
+			{#if preview.isExcludedByMapelGabung}
+				<div class="alert alert-error text-xs text-white">
+					<Icon name="warning" class="h-4 w-4 shrink-0" />
+					<span>
+						Mata pelajaran ini pada <strong>Kelas X</strong> termasuk
+						<strong>Mapel Gabungan (IPA/IPS)</strong>
+						dan tidak boleh dikirim langsung ke <code>/nilai-rapor</code>. Gunakan tab
+						<strong>Mapel Gabungan (X)</strong>.
+					</span>
+				</div>
+			{/if}
 			{#if !preview.mappingReady}
 				<div class="alert alert-warning text-xs">
 					<Icon name="warning" class="h-4 w-4 shrink-0" />

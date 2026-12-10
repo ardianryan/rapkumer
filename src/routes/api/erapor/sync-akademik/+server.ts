@@ -11,6 +11,7 @@ import {
 } from '$lib/server/db/schema';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
 import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
+import { getMapelGabungRules, isKelasSepuluh } from '$lib/server/erapor/mapel-gabung';
 import { and, eq } from 'drizzle-orm';
 
 interface CapaianTpEntry {
@@ -154,11 +155,22 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 		const readyItems = previewItems.filter((item) => item.skipReason === null);
 
+		// LANGKAH 2: Cek apakah kelas ini Kelas X (tingkat 10) dan mapel termasuk excluded_by_tingkat
+		let isExcludedByMapelGabung = false;
+		if (isKelasSepuluh(kelas.nama, kelas.fase) && mapMapel?.eraporMapelId) {
+			const { rules } = await getMapelGabungRules(auth.sekolah.id);
+			const excluded10 = rules.excluded_by_tingkat?.['10'] ?? [];
+			if (excluded10.includes(Number(mapMapel.eraporMapelId))) {
+				isExcludedByMapelGabung = true;
+			}
+		}
+
 		if (body.mode === 'dry-run') {
 			return json({
 				ok: true,
 				mode: 'dry-run',
 				mappingReady: Boolean(mapRombel?.eraporRombelId && mapMapel?.eraporMapelId),
+				isExcludedByMapelGabung,
 				eraporRombelId: mapRombel?.eraporRombelId ?? null,
 				eraporMapelId: mapMapel?.eraporMapelId ?? null,
 				summary: {
@@ -168,6 +180,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				},
 				items: previewItems
 			});
+		}
+
+		if (isExcludedByMapelGabung) {
+			return json(
+				{
+					error: `Mata pelajaran '${mapel.nama}' pada Kelas X (${kelas.nama}) termasuk Mapel Gabungan (IPA/IPS). Kirim melalui menu Mapel Gabungan (Kelas X) agar nilai gabungan tidak tertimpa.`
+				},
+				{ status: 400 }
+			);
 		}
 
 		if (!mapRombel?.eraporRombelId || !mapMapel?.eraporMapelId) {

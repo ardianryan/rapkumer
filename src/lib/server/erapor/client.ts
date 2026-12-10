@@ -70,6 +70,23 @@ export interface EraporP5Subdimensi {
 	urut?: number;
 }
 
+export interface EraporMapelGabungGroup {
+	tingkat_pendidikan_id: number;
+	mata_pelajaran_id: number;
+	nm_mapel: string;
+	mapel_asal: Array<{
+		mata_pelajaran_id: number;
+		nm_mapel: string;
+	}>;
+}
+
+export interface EraporMapelGabungResponse {
+	ok?: boolean;
+	active_semester?: EraporSemester;
+	groups: EraporMapelGabungGroup[];
+	excluded_by_tingkat: Record<string, number[]>;
+}
+
 /**
  * Normalizes e-Rapor Bridge base URL so both `https://host` and `https://host/bridge`
  * resolve to `https://host/bridge`.
@@ -305,6 +322,22 @@ export function fetchEraporKelompokKokurikuler(config: EraporConfig, semesterId?
 
 export function fetchEraporP5Subdimensi(config: EraporConfig) {
 	return fetchAllPaginated<EraporP5Subdimensi>(config, '/p5-subdimensi');
+}
+
+const mapelGabungCache = new Map<string, { fetchedAt: number; data: EraporMapelGabungResponse }>();
+
+export async function fetchEraporMapelGabung(
+	config: EraporConfig,
+	forceRefresh = false
+): Promise<EraporMapelGabungResponse> {
+	const cacheKey = `${config.apiUrl}::${config.activeSemesterId}`;
+	const cached = mapelGabungCache.get(cacheKey);
+	if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
+		return cached.data;
+	}
+	const data = await eraporFetch<EraporMapelGabungResponse>(config, '/mapel-gabung');
+	mapelGabungCache.set(cacheKey, { fetchedAt: Date.now(), data });
+	return data;
 }
 
 export async function logEraporSync(params: {

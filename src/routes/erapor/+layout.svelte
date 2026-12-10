@@ -19,6 +19,11 @@
 			icon: 'book' as const
 		},
 		{
+			label: 'Mapel Gabungan (X)',
+			path: '/erapor/mapel-gabung' as const,
+			icon: 'grid' as const
+		},
+		{
 			label: 'Sync Kehadiran & Wali',
 			path: '/erapor/sync-walas' as const,
 			icon: 'users' as const

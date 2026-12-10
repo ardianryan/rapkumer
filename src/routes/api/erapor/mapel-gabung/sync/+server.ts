@@ -1,0 +1,177 @@
+import { json, type RequestHandler } from '@sveltejs/kit';
+import db from '$lib/server/db';
+import { tableEraporMapelGabungCache } from '$lib/server/db/schema';
+import { requireEraporAdmin } from '$lib/server/erapor/auth';
+import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
+import {
+	buildFallbackDescription,
+	clampDescription400,
+	loadKelasSepuluhMapelGabungData
+} from '$lib/server/erapor/mapel-gabung';
+import { and, eq } from 'drizzle-orm';
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+	const chunks: T[][] = [];
+	for (let i = 0; i < arr.length; i += size) {
+		chunks.push(arr.slice(i, i + size));
+	}
+	return chunks;
+}
+
+export const POST: RequestHandler = async ({ request, locals }) => {
+	const auth = requireEraporAdmin(locals);
+	if (auth.error) return auth.error;
+
+	try {
+		const body = (await request.json()) as {
+			eraporMapelId: number;
+			semesterId?: string;
+			kelasId?: number | null;
+			muridIds?: number[];
+		};
+
+		const config = await getEraporConfig(auth.sekolah.id);
+		if (!config.apiUrl || !config.apiKey) {
+			return json({ error: 'Koneksi Bridge e-Rapor belum dikonfigurasi.' }, { status: 400 });
+		}
+
+		const semesterId = body.semesterId?.trim() || config.activeSemesterId;
+		if (!semesterId) {
+			return json({ error: 'Semester target e-Rapor belum disetel.' }, { status: 400 });
+		}
+
+		const { group, rows } = await loadKelasSepuluhMapelGabungData({
+			sekolahId: auth.sekolah.id,
+			eraporMapelId: Number(body.eraporMapelId),
+			semesterId,
+			kelasId: body.kelasId ?? null
+		});
+
+		if (!group) {
+			return json({ error: 'Grup mapel gabungan tidak ditemukan.' }, { status: 404 });
+		}
+
+		const targetSet =
+			Array.isArray(body.muridIds) && body.muridIds.length > 0 ? new Set(body.muridIds) : null;
+
+		const readyRows = rows.filter((r) => {
+			if (!r.nisn || r.nilaiRataRata === null) return false;
+			if (targetSet && !targetSet.has(r.muridId)) return false;
+			return true;
+		});
+
+		if (readyRows.length === 0) {
+			return json(
+				{ error: 'Tidak ada siswa Kelas X yang memiliki NISN dan nilai rata-rata untuk dikirim.' },
+				{ status: 400 }
+			);
+		}
+
+		const payloads = readyRows.map((r) => {
+			const deskripsi = r.deskripsi.trim()
+				? clampDescription400(r.deskripsi)
+				: buildFallbackDescription(group.nm_mapel, r.nilaiRataRata!);
+			return {
+				muridId: r.muridId,
+				payload: {
+					nisn: r.nisn,
+					mata_pelajaran_id: group.mata_pelajaran_id,
+					semester_id: semesterId,
+					nilai: r.nilaiRataRata!,
+					predikat_peng: r.predikat,
+					deskripsi
+				}
+			};
+		});
+
+		// Batch 25-50 items per request
+		const chunks = chunkArray(payloads, 30);
+		let totalSuccess = 0;
+		let totalFailed = 0;
+		const errors: string[] = [];
+		const responses: unknown[] = [];
+		const nowIso = new Date().toISOString();
+
+		for (const chunk of chunks) {
+			const items = chunk.map((entry) => entry.payload);
+			try {
+				const res = await eraporFetch<{
+					ok?: boolean;
+					total_insert?: number;
+					total_update?: number;
+					mapel_asal_terisi?: number;
+				}>(config, '/nilai-mapel-gabung', {
+					method: 'POST',
+					body: JSON.stringify({ items })
+				});
+				responses.push(res);
+				totalSuccess += chunk.length;
+
+				for (const sent of chunk) {
+					const existing = await db.query.tableEraporMapelGabungCache.findFirst({
+						where: and(
+							eq(tableEraporMapelGabungCache.sekolahId, auth.sekolah.id),
+							eq(tableEraporMapelGabungCache.muridId, sent.muridId),
+							eq(tableEraporMapelGabungCache.eraporMapelId, group.mata_pelajaran_id),
+							eq(tableEraporMapelGabungCache.semesterId, semesterId)
+						)
+					});
+					if (existing) {
+						await db
+							.update(tableEraporMapelGabungCache)
+							.set({ lastSyncedAt: nowIso, updatedAt: nowIso })
+							.where(eq(tableEraporMapelGabungCache.id, existing.id));
+					} else {
+						await db.insert(tableEraporMapelGabungCache).values({
+							sekolahId: auth.sekolah.id,
+							muridId: sent.muridId,
+							eraporMapelId: group.mata_pelajaran_id,
+							semesterId,
+							nilaiRataRata: sent.payload.nilai,
+							deskripsi: sent.payload.deskripsi,
+							sumber: 'fallback',
+							lastSyncedAt: nowIso
+						});
+					}
+				}
+			} catch (err: unknown) {
+				totalFailed += chunk.length;
+				const msg = err instanceof Error ? err.message : String(err);
+				errors.push(msg);
+				responses.push({ error: msg });
+			}
+		}
+
+		const status: 'SUCCESS' | 'PARTIAL' | 'FAILED' =
+			totalFailed === 0 ? 'SUCCESS' : totalSuccess > 0 ? 'PARTIAL' : 'FAILED';
+
+		await logEraporSync({
+			sekolahId: auth.sekolah.id,
+			syncType: 'mapel_gabung',
+			targetInfo: `${group.nm_mapel} (Kelas X, Semester ${semesterId})`,
+			totalData: payloads.length,
+			totalSuccess,
+			totalFailed,
+			requestPayload: {
+				eraporMapelId: group.mata_pelajaran_id,
+				sample: payloads.slice(0, 3).map((entry) => entry.payload),
+				totalBatches: chunks.length
+			},
+			responseBody: responses,
+			status,
+			executedBy: auth.user.username || 'admin'
+		});
+
+		return json({
+			ok: status !== 'FAILED',
+			status,
+			totalData: payloads.length,
+			totalSuccess,
+			totalFailed,
+			errors,
+			responses
+		});
+	} catch (err: unknown) {
+		return json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+	}
+};
