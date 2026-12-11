@@ -8,11 +8,14 @@ import {
 	tableMurid,
 	tableMuridMataPelajaran,
 	tableNilaiAkhirMapel,
+	tableSekolah,
 	tableTujuanPembelajaran
 } from '$lib/server/db/schema';
 import { ensureNilaiAkhirMapelSchema } from '$lib/server/db/ensure-nilai-akhir-mapel';
 import { fail, redirect } from '@sveltejs/kit';
-import { getAksesMapelUser, needsMapelFilter } from '$lib/server/mapel-access';
+import { canAccessKelas } from '$lib/server/kelas-akses';
+import { bolehAksesMapel, getAksesMapelUser, needsMapelFilter } from '$lib/server/mapel-access';
+import { DEFAULT_MAPEL_GABUNG_RULES, isKelasSepuluh } from '$lib/server/erapor/mapel-gabung';
 import { labelVarianUntukMurid, muridAgamaKey } from '$lib/server/mapel-picker';
 import { agamaMapelOptions, pksMapelOptions } from '$lib/statics';
 import { and, asc, eq, inArray } from 'drizzle-orm';
@@ -58,12 +61,24 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 			daftarSiswa: [],
 			bobot: { formatif: 30, sumatif: 70 },
 			isLocked: false,
-			lockedAt: null
+			lockedAt: null,
+			allowBypassNilaiAkhir: false,
+			mapelGabungGroup: null,
+			tpByMapel: {} as Record<
+				number,
+				Array<{ id: number; deskripsi: string; lingkupMateri: string | null }>
+			>
 		};
 	}
 
 	const sekolahId = locals.sekolah?.id;
 	if (!sekolahId) throw redirect(303, '/login');
+
+	const sekolahRow = await db.query.tableSekolah.findFirst({
+		columns: { allowBypassNilaiAkhir: true },
+		where: eq(tableSekolah.id, sekolahId)
+	});
+	const allowBypassNilaiAkhir = Boolean(sekolahRow?.allowBypassNilaiAkhir);
 
 	// Ambil semua mapel di kelas aktif
 	const allClassMapel = await db.query.tableMataPelajaran.findMany({
@@ -118,7 +133,13 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 			daftarSiswa: [],
 			bobot: { formatif: 30, sumatif: 70 },
 			isLocked: false,
-			lockedAt: null
+			lockedAt: null,
+			allowBypassNilaiAkhir,
+			mapelGabungGroup: null,
+			tpByMapel: {} as Record<
+				number,
+				Array<{ id: number; deskripsi: string; lingkupMateri: string | null }>
+			>
 		};
 	}
 
@@ -198,10 +219,22 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 		: [];
 
 	const tpByMapel = new Map<number, typeof tpRows>();
+	const tpByMapelRecord: Record<
+		number,
+		Array<{ id: number; deskripsi: string; lingkupMateri: string | null }>
+	> = {};
 	for (const tp of tpRows) {
 		const list = tpByMapel.get(tp.mataPelajaranId) ?? [];
 		list.push(tp);
 		tpByMapel.set(tp.mataPelajaranId, list);
+		if (!tpByMapelRecord[tp.mataPelajaranId]) {
+			tpByMapelRecord[tp.mataPelajaranId] = [];
+		}
+		tpByMapelRecord[tp.mataPelajaranId].push({
+			id: tp.id,
+			deskripsi: tp.deskripsi,
+			lingkupMateri: tp.lingkupMateri ?? null
+		});
 	}
 
 	// Ambil Asesmen Formatif (ketuntasan TP per murid)
@@ -310,12 +343,50 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 			}
 		}
 
-		// Capaian TP
+		// Capaian TP (prioritaskan dari capaianTp tersimpan jika ada, lalu fallback ke asesmen sumatif tujuan)
 		const tpScores = sumatifTpByMuridMapel.get(mmKey) ?? [];
 		let tpOptimal: string | null = null;
 		let tpPerluPeningkatan: string | null = null;
+		let selectedOptimalIds: number[] = [];
+		let selectedPerluIds: number[] = [];
 
-		if (tpScores.length > 0) {
+		let parsedSavedCapaian = false;
+		if (locked?.capaianTp) {
+			try {
+				const parsed = JSON.parse(locked.capaianTp) as Array<{
+					tpId?: number;
+					deskripsi?: string;
+					status?: string;
+				}>;
+				if (Array.isArray(parsed) && parsed.length > 0) {
+					parsedSavedCapaian = true;
+					const tItems = parsed.filter((x) => x.status === 'T');
+					const rItems = parsed.filter((x) => x.status === 'R');
+					selectedOptimalIds = tItems
+						.map((x) => Number(x.tpId))
+						.filter((n) => Number.isFinite(n) && n > 0);
+					selectedPerluIds = rItems
+						.map((x) => Number(x.tpId))
+						.filter((n) => Number.isFinite(n) && n > 0);
+					if (tItems.length > 0) {
+						tpOptimal = tItems
+							.map((x) => x.deskripsi?.trim())
+							.filter(Boolean)
+							.join('; ');
+					}
+					if (rItems.length > 0) {
+						tpPerluPeningkatan = rItems
+							.map((x) => x.deskripsi?.trim())
+							.filter(Boolean)
+							.join('; ');
+					}
+				}
+			} catch {
+				// Abaikan JSON rusak dan fallback ke sumatif tujuan
+			}
+		}
+
+		if (!parsedSavedCapaian && tpScores.length > 0) {
 			const sorted = [...tpScores]
 				.filter((s) => s.nilai != null)
 				.sort((a, b) => (b.nilai ?? 0) - (a.nilai ?? 0));
@@ -326,8 +397,10 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 				const bestTp = tps.find((t) => t.id === best.tujuanPembelajaranId);
 				const worstTp = tps.find((t) => t.id === worst.tujuanPembelajaranId);
 				tpOptimal = bestTp?.deskripsi ?? `TP #${best.tujuanPembelajaranId}`;
+				selectedOptimalIds = [best.tujuanPembelajaranId];
 				if (sorted.length > 1 && worst.nilai! < best.nilai!) {
 					tpPerluPeningkatan = worstTp?.deskripsi ?? `TP #${worst.tujuanPembelajaranId}`;
+					selectedPerluIds = [worst.tujuanPembelajaranId];
 				}
 			}
 		}
@@ -347,7 +420,9 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 			nilaiAkhir: locked ? locked.nilaiAkhir : nilaiAkhirCalculated,
 			isLocked: Boolean(locked && locked.status === 'terkunci'),
 			tpOptimal,
-			tpPerluPeningkatan
+			tpPerluPeningkatan,
+			selectedOptimalIds,
+			selectedPerluIds
 		};
 	});
 
@@ -355,12 +430,30 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 		allLocked = false;
 	}
 
+	const resolvedTargetNama =
+		targetMapel?.nama ?? (isAgama ? AGAMA_BASE_SUBJECT : isPks ? PKS_BASE_SUBJECT : '');
+
+	let mapelGabungGroup: { id: number; nama: string } | null = null;
+	if (isKelasSepuluh(kelasAktif.nama, kelasAktif.fase) && resolvedTargetNama) {
+		const normTarget = normalizeText(resolvedTargetNama).replace(/[^a-z0-9]/g, '');
+		for (const grp of DEFAULT_MAPEL_GABUNG_RULES.groups) {
+			if (
+				grp.mapel_asal.some((asal) => {
+					const normAsal = normalizeText(asal.nm_mapel).replace(/[^a-z0-9]/g, '');
+					return normTarget === normAsal || normTarget.includes(normAsal);
+				})
+			) {
+				mapelGabungGroup = { id: grp.mata_pelajaran_id, nama: grp.nm_mapel };
+				break;
+			}
+		}
+	}
+
 	return {
 		status: 'ready',
 		mapelList,
 		selectedMapelValue,
-		targetMapelNama:
-			targetMapel?.nama ?? (isAgama ? AGAMA_BASE_SUBJECT : isPks ? PKS_BASE_SUBJECT : ''),
+		targetMapelNama: resolvedTargetNama,
 		selectedMapelId: singleMapelId,
 		distinctMapelIds,
 		daftarSiswa,
@@ -368,7 +461,10 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 		isLocked: allLocked,
 		lockedAt: lastLockedAt,
 		totalMurid: relevantMurid.length,
-		totalTp: tpRows.length
+		totalTp: tpRows.length,
+		allowBypassNilaiAkhir,
+		mapelGabungGroup,
+		tpByMapel: tpByMapelRecord
 	};
 };
 
@@ -516,5 +612,251 @@ export const actions: Actions = {
 			.where(inArray(tableNilaiAkhirMapel.mataPelajaranId, mapelIds));
 
 		return { success: true, message: 'Kunci nilai akhir berhasil dibuka.' };
+	},
+
+	simpanBypass: async ({ request, locals }) => {
+		const user = locals.user;
+		const sekolahId = locals.sekolah?.id;
+		if (!user || !sekolahId) {
+			return fail(401, { message: 'Sesi atau sekolah aktif tidak ditemukan.' });
+		}
+		if (user.type === 'wali_asuh') {
+			return fail(403, { message: 'Akun wali asuh hanya memiliki akses baca.' });
+		}
+
+		await ensureNilaiAkhirMapelSchema();
+
+		const sekolahRow = await db.query.tableSekolah.findFirst({
+			columns: { allowBypassNilaiAkhir: true },
+			where: eq(tableSekolah.id, sekolahId)
+		});
+		if (!sekolahRow?.allowBypassNilaiAkhir) {
+			return fail(403, {
+				message: 'Mode bypass nilai akhir belum diaktifkan oleh Admin.'
+			});
+		}
+
+		const form = await request.formData();
+		const rawItems = String(form.get('items') ?? '[]');
+		let items: Array<{
+			muridId: number;
+			mapelId: number;
+			nilaiAkhir: number | null;
+			optimalTpIds: number[];
+			perluTpIds: number[];
+		}>;
+
+		try {
+			items = JSON.parse(rawItems);
+			if (!Array.isArray(items)) {
+				return fail(400, { message: 'Format data tidak valid.' });
+			}
+		} catch {
+			return fail(400, { message: 'Data JSON tidak valid.' });
+		}
+
+		const targetMapelIds = Array.from(
+			new Set(items.map((i) => Number(i.mapelId)).filter((id) => Number.isFinite(id) && id > 0))
+		);
+		if (targetMapelIds.length === 0) {
+			return fail(400, { message: 'Tidak ada mata pelajaran yang dipilih.' });
+		}
+
+		// Verifikasi mapel, kelas aktif & akses guru
+		const classMapelRows = await db.query.tableMataPelajaran.findMany({
+			columns: { id: true, nama: true, kelasId: true },
+			where: inArray(tableMataPelajaran.id, targetMapelIds)
+		});
+		if (classMapelRows.length !== targetMapelIds.length) {
+			return fail(403, { message: 'Mata pelajaran tidak valid.' });
+		}
+
+		const distinctKelasIds = Array.from(new Set(classMapelRows.map((m) => m.kelasId)));
+		if (distinctKelasIds.length !== 1) {
+			return fail(403, { message: 'Mata pelajaran harus berasal dari satu kelas yang sama.' });
+		}
+		const targetKelasId = distinctKelasIds[0];
+
+		if (!(await canAccessKelas(user, sekolahId, targetKelasId))) {
+			return fail(403, { message: 'Anda tidak memiliki akses ke kelas ini.' });
+		}
+
+		if (needsMapelFilter(user, targetKelasId)) {
+			for (const mapelRow of classMapelRows) {
+				if (!(await bolehAksesMapel(user, mapelRow))) {
+					return fail(403, { message: 'Anda tidak memiliki akses pada mata pelajaran ini.' });
+				}
+			}
+		}
+
+		// Wajib TP tersedia sebelum menyimpan nilai bypass
+		const tpRows = await db.query.tableTujuanPembelajaran.findMany({
+			where: inArray(tableTujuanPembelajaran.mataPelajaranId, targetMapelIds),
+			orderBy: [asc(tableTujuanPembelajaran.id)]
+		});
+		const tpById = new Map(tpRows.map((t) => [t.id, t]));
+		const tpCountByMapel = new Map<number, number>();
+		for (const tp of tpRows) {
+			tpCountByMapel.set(tp.mataPelajaranId, (tpCountByMapel.get(tp.mataPelajaranId) ?? 0) + 1);
+		}
+		for (const mapelId of targetMapelIds) {
+			if ((tpCountByMapel.get(mapelId) ?? 0) === 0) {
+				return fail(400, {
+					message:
+						'Tujuan Pembelajaran (TP) wajib diisi terlebih dahulu sebelum menyimpan Nilai Akhir bypass.'
+				});
+			}
+		}
+
+		const validItems = items.filter((item) => {
+			if (item.nilaiAkhir === null || item.nilaiAkhir === undefined) return false;
+			const num = Number(item.nilaiAkhir);
+			return Number.isFinite(num) && num >= 0 && num <= 100;
+		});
+
+		if (validItems.length === 0) {
+			return fail(400, {
+				message: 'Isi minimal satu Nilai Akhir siswa (rentang 0–100) untuk disimpan.'
+			});
+		}
+
+		const nowIso = new Date().toISOString();
+
+		await db.transaction(async (tx) => {
+			for (const item of validItems) {
+				const muridId = Number(item.muridId);
+				const mapelId = Number(item.mapelId);
+				const roundedNilai = Math.round(Number(item.nilaiAkhir) * 100) / 100;
+
+				const optimalSet = new Set(
+					(Array.isArray(item.optimalTpIds) ? item.optimalTpIds : [])
+						.map((id) => Number(id))
+						.filter((id) => tpById.get(id)?.mataPelajaranId === mapelId)
+				);
+				const perluSet = new Set(
+					(Array.isArray(item.perluTpIds) ? item.perluTpIds : [])
+						.map((id) => Number(id))
+						.filter((id) => tpById.get(id)?.mataPelajaranId === mapelId && !optimalSet.has(id))
+				);
+
+				const capaianEntries: Array<{
+					tpId: number;
+					kode: string;
+					deskripsi: string;
+					skor: number;
+					status: 'T' | 'R';
+				}> = [];
+
+				for (const tpId of optimalSet) {
+					const tp = tpById.get(tpId)!;
+					capaianEntries.push({
+						tpId,
+						kode: `TP-${tpId}`,
+						deskripsi: tp.deskripsi,
+						skor: 100,
+						status: 'T'
+					});
+				}
+				for (const tpId of perluSet) {
+					const tp = tpById.get(tpId)!;
+					capaianEntries.push({
+						tpId,
+						kode: `TP-${tpId}`,
+						deskripsi: tp.deskripsi,
+						skor: 60,
+						status: 'R'
+					});
+				}
+
+				await tx
+					.insert(tableNilaiAkhirMapel)
+					.values({
+						muridId,
+						mataPelajaranId: mapelId,
+						nilaiFormatif: null,
+						nilaiSumatif: null,
+						bobotFormatif: 0,
+						bobotSumatif: 100,
+						nilaiAkhir: roundedNilai,
+						capaianTp: JSON.stringify(capaianEntries),
+						status: 'terkunci',
+						dikunciPada: nowIso,
+						dikunciOlehId: user.id,
+						createdAt: nowIso,
+						updatedAt: nowIso
+					})
+					.onConflictDoUpdate({
+						target: [tableNilaiAkhirMapel.muridId, tableNilaiAkhirMapel.mataPelajaranId],
+						set: {
+							nilaiFormatif: null,
+							nilaiSumatif: null,
+							bobotFormatif: 0,
+							bobotSumatif: 100,
+							nilaiAkhir: roundedNilai,
+							capaianTp: JSON.stringify(capaianEntries),
+							status: 'terkunci',
+							dikunciPada: nowIso,
+							dikunciOlehId: user.id,
+							updatedAt: nowIso
+						}
+					});
+
+				// Sinkronkan juga ke tabel asesmen sumatif agar Cetak Rapor & Dapodik tetap konsisten
+				await tx
+					.insert(tableAsesmenSumatif)
+					.values({
+						muridId,
+						mataPelajaranId: mapelId,
+						nilaiAkhir: roundedNilai,
+						createdAt: nowIso,
+						updatedAt: nowIso
+					})
+					.onConflictDoUpdate({
+						target: [tableAsesmenSumatif.muridId, tableAsesmenSumatif.mataPelajaranId],
+						set: {
+							nilaiAkhir: roundedNilai,
+							updatedAt: nowIso
+						}
+					});
+
+				// Sinkronkan asesmen sumatif tujuan (T=100, R=60) untuk cetak rapor PDF
+				await tx
+					.delete(tableAsesmenSumatifTujuan)
+					.where(
+						and(
+							eq(tableAsesmenSumatifTujuan.muridId, muridId),
+							eq(tableAsesmenSumatifTujuan.mataPelajaranId, mapelId)
+						)
+					);
+
+				const tpValues = [
+					...Array.from(optimalSet).map((tpId) => ({
+						muridId,
+						mataPelajaranId: mapelId,
+						tujuanPembelajaranId: tpId,
+						nilai: 100,
+						createdAt: nowIso,
+						updatedAt: nowIso
+					})),
+					...Array.from(perluSet).map((tpId) => ({
+						muridId,
+						mataPelajaranId: mapelId,
+						tujuanPembelajaranId: tpId,
+						nilai: 60,
+						createdAt: nowIso,
+						updatedAt: nowIso
+					}))
+				];
+
+				if (tpValues.length > 0) {
+					await tx.insert(tableAsesmenSumatifTujuan).values(tpValues);
+				}
+			}
+		});
+
+		return {
+			success: true,
+			message: `Berhasil menyimpan nilai akhir bypass untuk ${validItems.length} siswa.`
+		};
 	}
 };

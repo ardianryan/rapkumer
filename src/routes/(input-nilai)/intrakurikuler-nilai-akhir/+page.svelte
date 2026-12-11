@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
 	import { page } from '$app/state';
 	import Icon from '$lib/components/icon.svelte';
+	import BypassGrid from '$lib/components/nilai-akhir/bypass-grid.svelte';
 	import { toast } from '$lib/components/toast.svelte';
 	import { autoSubmit, searchQueryMarker } from '$lib/utils';
 
@@ -27,6 +29,41 @@
 	let selectedFile: File | null = $state(null);
 	let isAutofilling = $state(false);
 	let autofillError = $state<string | null>(null);
+
+	// Mode Bypass Nilai Akhir (diatur Admin)
+	let isTogglingBypass = $state(false);
+	let previewNormalMode = $state(false);
+	const bypassEnabled = $derived(Boolean(data.allowBypassNilaiAkhir));
+	const isAdmin = $derived.by(() => {
+		const u = page.data.user as { type?: string } | null | undefined;
+		return u?.type === 'admin' || u?.type === 'kepala_sekolah';
+	});
+
+	async function handleToggleBypass(nextEnabled: boolean) {
+		isTogglingBypass = true;
+		try {
+			const res = await fetch('/api/sekolah/bypass-nilai-akhir', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ enabled: nextEnabled })
+			});
+			const json = await res.json().catch(() => ({}));
+			if (!res.ok) {
+				throw new Error(json.error || 'Gagal mengubah mode bypass.');
+			}
+			await invalidateAll();
+			toast(
+				nextEnabled
+					? 'Mode Bypass Nilai Akhir diaktifkan untuk sekolah ini.'
+					: 'Mode Bypass Nilai Akhir dinonaktifkan.',
+				'success'
+			);
+		} catch (err) {
+			toast(err instanceof Error ? err.message : 'Gagal mengubah mode bypass.', 'error');
+		} finally {
+			isTogglingBypass = false;
+		}
+	}
 
 	// Hitung total bobot
 	const totalBobot = $derived(Number(bobotFormatif || 0) + Number(bobotSumatif || 0));
@@ -192,73 +229,101 @@
 			{/if}
 		</div>
 
-		<div class="flex items-center gap-2 max-sm:w-full">
-			<button
-				type="button"
-				class="btn btn-soft shadow-none max-sm:flex-1"
-				onclick={() => (showBobotModal = true)}
-				disabled={!canEdit || !hasMapel}
-				title={!canEdit ? 'Anda tidak memiliki izin' : ''}
-			>
-				<Icon name="gear" />
-				Atur Bobot
-			</button>
+		<div class="flex flex-wrap items-center gap-2 max-sm:w-full">
+			{#if isAdmin}
+				<label
+					class="bg-base-200 flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium"
+					title="Aktifkan agar guru bisa mengisi nilai akhir dan centang TP langsung (bypass Formatif/Sumatif)"
+				>
+					<input
+						type="checkbox"
+						class="toggle toggle-sm toggle-primary"
+						checked={bypassEnabled}
+						disabled={isTogglingBypass}
+						onchange={(e) => handleToggleBypass((e.currentTarget as HTMLInputElement).checked)}
+					/>
+					<span>Mode Bypass</span>
+				</label>
+			{/if}
 
-			{#if data.isLocked}
-				<form
-					action="?/bukaKunci"
-					method="POST"
-					use:enhance={() => {
-						isSubmitting = true;
-						return async ({ result, update }) => {
-							isSubmitting = false;
-							await update();
-							if (result.type === 'success') {
-								toast('Kunci nilai akhir berhasil dibuka.', 'info');
-							}
-						};
-					}}
+			{#if bypassEnabled}
+				<button
+					type="button"
+					class="btn btn-soft btn-sm shadow-none"
+					onclick={() => (previewNormalMode = !previewNormalMode)}
 				>
-					<input type="hidden" name="mapelId" value={data.selectedMapelId ?? ''} />
-					<input type="hidden" name="mapelIds" value={data.distinctMapelIds?.join(',') ?? ''} />
-					<button
-						type="submit"
-						class="btn btn-soft btn-warning shadow-none"
-						disabled={isSubmitting || !canEdit}
-					>
-						<Icon name="lock" />
-						Buka Kunci
-					</button>
-				</form>
-			{:else}
-				<form
-					action="?/generateDanKunci"
-					method="POST"
-					use:enhance={() => {
-						isSubmitting = true;
-						return async ({ result, update }) => {
-							isSubmitting = false;
-							await update();
-							if (result.type === 'success') {
-								toast('Nilai akhir berhasil dihitung dan dikunci.', 'success');
-							}
-						};
-					}}
+					{previewNormalMode ? 'Kembali ke Mode Bypass' : 'Lihat Hitung Otomatis'}
+				</button>
+			{/if}
+
+			{#if !bypassEnabled || previewNormalMode}
+				<button
+					type="button"
+					class="btn btn-soft shadow-none max-sm:flex-1"
+					onclick={() => (showBobotModal = true)}
+					disabled={!canEdit || !hasMapel}
+					title={!canEdit ? 'Anda tidak memiliki izin' : ''}
 				>
-					<input type="hidden" name="selectedMapelValue" value={selectedMapelValue} />
-					<input type="hidden" name="bobotFormatif" value={bobotFormatif} />
-					<input type="hidden" name="bobotSumatif" value={bobotSumatif} />
-					<input type="hidden" name="payload" value={generatePayload} />
-					<button
-						type="submit"
-						class="btn btn-soft btn-primary shadow-none"
-						disabled={isSubmitting || !isBobotValid || !filteredSiswa.length || !canEdit}
-						title={!isBobotValid ? 'Total bobot harus tepat 100%' : ''}
+					<Icon name="gear" />
+					Atur Bobot
+				</button>
+
+				{#if data.isLocked}
+					<form
+						action="?/bukaKunci"
+						method="POST"
+						use:enhance={() => {
+							isSubmitting = true;
+							return async ({ result, update }) => {
+								isSubmitting = false;
+								await update();
+								if (result.type === 'success') {
+									toast('Kunci nilai akhir berhasil dibuka.', 'info');
+								}
+							};
+						}}
 					>
-						<Icon name="save" />
-						Generate & Kunci
-					</button>
-				</form>
+						<input type="hidden" name="mapelId" value={data.selectedMapelId ?? ''} />
+						<input type="hidden" name="mapelIds" value={data.distinctMapelIds?.join(',') ?? ''} />
+						<button
+							type="submit"
+							class="btn btn-soft btn-warning shadow-none"
+							disabled={isSubmitting || !canEdit}
+						>
+							<Icon name="lock" />
+							Buka Kunci
+						</button>
+					</form>
+				{:else}
+					<form
+						action="?/generateDanKunci"
+						method="POST"
+						use:enhance={() => {
+							isSubmitting = true;
+							return async ({ result, update }) => {
+								isSubmitting = false;
+								await update();
+								if (result.type === 'success') {
+									toast('Nilai akhir berhasil dihitung dan dikunci.', 'success');
+								}
+							};
+						}}
+					>
+						<input type="hidden" name="selectedMapelValue" value={selectedMapelValue} />
+						<input type="hidden" name="bobotFormatif" value={bobotFormatif} />
+						<input type="hidden" name="bobotSumatif" value={bobotSumatif} />
+						<input type="hidden" name="payload" value={generatePayload} />
+						<button
+							type="submit"
+							class="btn btn-soft btn-primary shadow-none"
+							disabled={isSubmitting || !isBobotValid || !filteredSiswa.length || !canEdit}
+							title={!isBobotValid ? 'Total bobot harus tepat 100%' : ''}
+						>
+							<Icon name="save" />
+							Generate & Kunci
+						</button>
+					</form>
+				{/if}
 			{/if}
 
 			<button
@@ -336,6 +401,18 @@
 		</label>
 	</form>
 
+	<!-- Info Mapel Gabungan Kelas X (IPA / IPS) -->
+	{#if data.mapelGabungGroup}
+		<div class="alert alert-soft alert-info mt-3 py-2 text-xs">
+			<Icon name="info" />
+			<span>
+				<strong>Rumpun Mapel Gabungan Kelas X ({data.mapelGabungGroup.nama}):</strong> Nilai akhir
+				dan capaian TP dari halaman ini otomatis menjadi sumber penggabungan di menu
+				<strong>e-Rapor → Mapel Gabungan (Kelas X)</strong>.
+			</span>
+		</div>
+	{/if}
+
 	<!-- Table or Alert States -->
 	{#if !hasMapel}
 		<div class="alert alert-soft alert-info mt-6">
@@ -357,6 +434,15 @@
 				{/if}
 			</span>
 		</div>
+	{:else if bypassEnabled && !previewNormalMode}
+		<BypassGrid
+			daftarSiswa={data.daftarSiswa}
+			tpByMapel={data.tpByMapel ?? {}}
+			selectedMapelId={data.selectedMapelId ?? null}
+			totalTp={data.totalTp ?? 0}
+			{searchTerm}
+			{canEdit}
+		/>
 	{:else}
 		<div
 			class="bg-base-100 dark:bg-base-200 mt-4 overflow-x-auto rounded-md shadow-md dark:shadow-none"

@@ -33,6 +33,7 @@ export async function ensureNilaiAkhirMapelSchema() {
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS "nilai_akhir_mapel_unique" ON "nilai_akhir_mapel" ("murid_id", "mata_pelajaran_id")`,
 		`CREATE INDEX IF NOT EXISTS "idx_nilai_akhir_mapel_lookup" ON "nilai_akhir_mapel" ("mata_pelajaran_id", "murid_id")`,
-		`CREATE INDEX IF NOT EXISTS "idx_nilai_akhir_mapel_murid" ON "nilai_akhir_mapel" ("murid_id")`
+		`CREATE INDEX IF NOT EXISTS "idx_nilai_akhir_mapel_murid" ON "nilai_akhir_mapel" ("murid_id")`,
+		`ALTER TABLE "sekolah" ADD COLUMN "allow_bypass_nilai_akhir" integer NOT NULL DEFAULT 0`
 	]);
 }

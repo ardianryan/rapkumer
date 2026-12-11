@@ -199,6 +199,8 @@ export const tableSekolah = sqliteTable('sekolah', {
 	rtsShowTtdKepala: int().default(1).notNull(),
 	// Daftar path menu yang disembunyikan untuk guru/non-admin
 	hiddenMenuPaths: text({ mode: 'json' }).$type<string[]>().default([]).notNull(),
+	// Mode bypass pengisian nilai akhir langsung oleh guru (diatur admin)
+	allowBypassNilaiAkhir: int().default(0).notNull(),
 	...audit
 });
 

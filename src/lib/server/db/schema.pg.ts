@@ -217,6 +217,8 @@ export const tableSekolah = pgTable('sekolah', {
 	rtsShowTtdKepala: integer().default(1).notNull(),
 	// Daftar path menu yang disembunyikan untuk guru/non-admin
 	hiddenMenuPaths: jsonb().$type<string[]>().default([]).notNull(),
+	// Mode bypass pengisian nilai akhir langsung oleh guru (diatur admin)
+	allowBypassNilaiAkhir: integer().default(0).notNull(),
 	...audit
 });
 
