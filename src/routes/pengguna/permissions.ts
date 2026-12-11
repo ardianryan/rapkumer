@@ -58,9 +58,11 @@ export const groupedUserPermissions = {
 	administrasi: {
 		values: [
 			['absen', 'Presensi Murid'],
+			['rpm', 'RPM'],
 			['jurnal_mengajar', 'Jurnal Mengajar'],
 			['catatan_wali_kelas', 'Catatan Wali Kelas'],
 			['rekap_nilai', 'Rekap Nilai'],
+			['rekap_keasramaan', 'Rekap Keasramaan'],
 			['keputusan', 'Keputusan'],
 			['buku_tamu', 'Buku Tamu'],
 			['presensi_guru', 'Presensi Guru'],
@@ -88,13 +90,12 @@ export const defaultPermissionsByType: Partial<Record<AuthUser['type'], UserPerm
 		'mata_pelajaran_intrakurikuler',
 		'mata_pelajaran_kokurikuler',
 		'mata_pelajaran_ekstrakurikuler',
-		'mata_pelajaran_keasramaan',
 		'input_nilai_asesmen_formatif',
 		'input_nilai_asesmen_sumatif',
 		'input_nilai_asesmen_kokurikuler',
 		'input_nilai_nilai_ekstrakurikuler',
-		'input_nilai_asesmen_keasramaan',
 		'administrasi_absen',
+		'administrasi_rpm',
 		'administrasi_jurnal_mengajar',
 		'administrasi_catatan_wali_kelas',
 		'administrasi_rekap_nilai',
@@ -107,6 +108,18 @@ export const defaultPermissionsByType: Partial<Record<AuthUser['type'], UserPerm
 		'input_nilai_asesmen_keasramaan',
 		'cetak_dokumen',
 		'kelas_pindah',
+		'administrasi_rekap_keasramaan',
+		'administrasi_dinas_luar'
+	],
+	// Wali asrama: kelas yang diampunya (kelas.wali_asrama_id). Masuk ke halaman
+	// keasramaan + asesmen keasramaan, mengajukan dinas luar, dan pada /cetak
+	// hanya "Rapor Keasramaan". `kelas_pindah` supaya bisa pindah kelas via navbar.
+	wali_asrama: [
+		'mata_pelajaran_keasramaan',
+		'input_nilai_asesmen_keasramaan',
+		'cetak_dokumen',
+		'kelas_pindah',
+		'administrasi_rekap_keasramaan',
 		'administrasi_dinas_luar'
 	],
 	user: [
@@ -114,6 +127,7 @@ export const defaultPermissionsByType: Partial<Record<AuthUser['type'], UserPerm
 		'input_nilai_asesmen_formatif',
 		'input_nilai_asesmen_sumatif',
 		'administrasi_absen',
+		'administrasi_rpm',
 		'administrasi_jurnal_mengajar',
 		'administrasi_rekap_nilai',
 		'administrasi_dinas_luar',
@@ -160,9 +174,11 @@ export const menuRoutePermissions: { path: string; permission: UserPermission }[
 	{ path: '/nilai-ekstrakurikuler', permission: 'input_nilai_nilai_ekstrakurikuler' },
 	{ path: '/asesmen-keasramaan', permission: 'input_nilai_asesmen_keasramaan' },
 	{ path: '/presensi-murid', permission: 'administrasi_absen' },
+	{ path: '/rpm', permission: 'administrasi_rpm' },
 	{ path: '/jurnal-mengajar', permission: 'administrasi_jurnal_mengajar' },
 	{ path: '/catatan-wali-kelas', permission: 'administrasi_catatan_wali_kelas' },
 	{ path: '/nilai-akhir', permission: 'administrasi_rekap_nilai' },
+	{ path: '/rekap-keasramaan', permission: 'administrasi_rekap_keasramaan' },
 	{ path: '/keputusan', permission: 'administrasi_keputusan' },
 	{ path: '/buku-tamu', permission: 'administrasi_buku_tamu' },
 	{ path: '/presensi-guru', permission: 'administrasi_presensi_guru' },
@@ -193,7 +209,20 @@ export function isAuthorizedUser(
 	// wali_kelas and wali_asuh are NOT admins and must check permissions
 	if ('type' in user && (user.type === 'admin' || user.type === 'kepala_sekolah')) return true;
 	const userPermissions = user.permissions || [];
-	return allowedPermissions.some((r) => userPermissions.includes(r));
+	return allowedPermissions.some(
+		(r) =>
+			userPermissions.includes(r) && (!KEASRAMAAN_PERMISSIONS.has(r) || canAccessKeasramaan(user))
+	);
+}
+
+const KEASRAMAAN_PERMISSIONS = new Set<UserPermission>([
+	'mata_pelajaran_keasramaan',
+	'input_nilai_asesmen_keasramaan',
+	'administrasi_rekap_keasramaan'
+]);
+
+export function canAccessKeasramaan(user?: Pick<AuthUser, 'type'> | null): boolean {
+	return !!user && ['admin', 'kepala_sekolah', 'wali_asuh', 'wali_asrama'].includes(user.type);
 }
 
 /**

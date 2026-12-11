@@ -2,12 +2,12 @@ import { exec, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import db from '$lib/server/db';
+import { withDatabaseBackground } from '$lib/server/db/maintenance';
 import { soundsDir } from '$lib/server/data-dirs';
 import {
 	tableBellSettings,
 	tableJadwalPelajaran,
 	tableKegiatanCustom,
-	tableBellSounds,
 	tablePresensiSettings,
 	tableKelas,
 	tableMataPelajaran,
@@ -158,6 +158,10 @@ async function getSekolahKelasMap(sekolahId: number): Promise<Array<{ id: number
 }
 
 async function tick() {
+	return withDatabaseBackground(tickDatabase);
+}
+
+async function tickDatabase() {
 	const now = new Date();
 	const dayIdx = now.getDay();
 	const today = dayNameMap[dayIdx];
@@ -238,11 +242,15 @@ async function checkSekolah(
 	try {
 		const parsed = JSON.parse(presensiSettings.liburNasional || '[]');
 		if (Array.isArray(parsed)) liburNasional = parsed;
-	} catch {}
+	} catch {
+		// Invalid holiday JSON falls back to the empty list.
+	}
 	try {
 		const parsed = JSON.parse(presensiSettings.liburSemester || '[]');
 		if (Array.isArray(parsed)) liburSemester = parsed;
-	} catch {}
+	} catch {
+		// Invalid semester holiday JSON falls back to the empty list.
+	}
 	if (liburNasional.includes(dateStr)) return;
 	for (const range of liburSemester) {
 		if (dateStr >= range.start && dateStr <= range.end) return;
@@ -388,8 +396,7 @@ async function checkSekolah(
 				isSubjectCode,
 				kegiatanCustom,
 				daftarKodeMapel,
-				isAllSame,
-				computeWaktu
+				isAllSame
 			);
 		} else if (currentMinutes >= startMinutes && currentMinutes < endMinutes && !trig.has(key)) {
 			trig.add(key);
@@ -433,8 +440,7 @@ function playSoundForKode(
 	isSubjectCode: (kode: string) => boolean,
 	kegiatanCustom: Array<{ kode: string; soundFileName?: string | null }>,
 	daftarKodeMapel: Set<string>,
-	isAllSame: (jamKe: number) => string | null,
-	computeWaktu: (jamKe: number) => { start: string; end: string }
+	isAllSame: (jamKe: number) => string | null
 ) {
 	if (jamKe > 1) {
 		const prevKode = isAllSame(jamKe - 1);

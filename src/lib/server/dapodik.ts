@@ -34,9 +34,7 @@ import { buildCapaianKompetensi, type TujuanScoreEntry } from '$lib/rapor-modes'
 const keyByName = new Map<string, string>(agamaMapelOptions.map((o) => [o.name, o.key]));
 
 /** Normalisasi nama → nama canonical agama. Cocok "Katholik" → "Katolik", dll. */
-const canonicalAgamaByNorm = new Map(
-	agamaMapelOptions.map((o) => [normMapelName(o.name), o.name])
-);
+const canonicalAgamaByNorm = new Map(agamaMapelOptions.map((o) => [normMapelName(o.name), o.name]));
 function resolveCanonicalAgamaName(dapodikName: string): string | null {
 	return canonicalAgamaByNorm.get(normMapelName(dapodikName)) ?? null;
 }
@@ -860,10 +858,7 @@ async function buildPegawaiIndex(sekolahId: number): Promise<PegawaiIndex> {
 			return null;
 		}
 	};
-	const rows = await db
-		.select()
-		.from(tablePegawai)
-		.where(eq(tablePegawai.sekolahId, sekolahId));
+	const rows = await db.select().from(tablePegawai).where(eq(tablePegawai.sekolahId, sekolahId));
 	for (const row of rows) {
 		if (row.dapodikPtkId) index.byDapodik.set(row.dapodikPtkId, row.id);
 		if (row.nip) index.byNip.set(row.nip, row.id);
@@ -1074,7 +1069,7 @@ async function ensureGuruAccounts(sekolahId: number, sections: DapodikSectionLog
 		// --- Mapel + kelas + permission linking ---
 		// Build lookup: pegawai.id → auth_user.id
 		const allAccounts = await db.query.tableAuthUser.findMany({
-			columns: { id: true, pegawaiId: true, permissions: true }
+			columns: { id: true, pegawaiId: true, permissions: true, kelasId: true }
 		});
 		const accountByPegawaiAll = new Map<number, number>();
 		for (const acc of allAccounts) {
@@ -1252,6 +1247,13 @@ async function ensureGuruAccounts(sekolahId: number, sections: DapodikSectionLog
 		let kelasLinked = 0;
 		for (const userId of allLinkedUserIds) {
 			const userKelas = new Set<number>();
+			const userAccount = allAccounts.find((a) => a.id === userId);
+			// Include own wali class
+			if (userAccount?.pegawaiId != null) {
+				for (const kelasId of kelasIdsByWali.get(userAccount.pegawaiId) ?? []) {
+					userKelas.add(kelasId);
+				}
+			}
 			const userLinks = await db
 				.select({ mataPelajaranId: tableAuthUserMataPelajaran.mataPelajaranId })
 				.from(tableAuthUserMataPelajaran)
@@ -1268,9 +1270,11 @@ async function ensureGuruAccounts(sekolahId: number, sections: DapodikSectionLog
 				kelasLinked++;
 			}
 			if (userKelas.size > 1) {
-				const user = allAccounts.find((a) => a.id === userId);
-				if (user && !(user.permissions as string[]).includes('kelas_pindah')) {
-					const updated = [...(user.permissions as string[]), 'kelas_pindah'] as UserPermission[];
+				if (userAccount && !(userAccount.permissions as string[]).includes('kelas_pindah')) {
+					const updated = [
+						...(userAccount.permissions as string[]),
+						'kelas_pindah'
+					] as UserPermission[];
 					await db
 						.update(tableAuthUser)
 						.set({ permissions: updated })
@@ -1312,7 +1316,7 @@ interface RombelSyncResult {
 	/** peserta_didik_id → penempatan kelas (dari anggota_rombel nested). */
 	anggotaMap: Map<string, AnggotaPlacement>;
 	/** pembelajaran nested per kelas, diproses pada langkah mata pelajaran. */
-	pembelajaranItems: Array<{ kelasId: number; row: Row }>;
+	pembelajaranItems: PembelajaranItem[];
 }
 
 /**
@@ -1338,10 +1342,26 @@ async function upsertKelasFromRombel(
 		let created = 0;
 		let updated = 0;
 		let skipped = 0;
+		let pilihanMapel = 0;
+
+		// Pembelajaran dari rombel mapel pilihan (jenis_rombel 16) dikaitkan ke
+		// kelas lewat anggota rombel; diproses setelah loop karena anggotaMap
+		// baru lengkap setelah semua rombel reguler terbaca.
+		const electiveItems: Array<{ row: Row; memberPdIds: string[] }> = [];
 
 		for (const row of rows) {
-			// Hanya rombel reguler (jenis_rombel 1); 16 = mapel pilihan, 51 = ekskul.
+			// 1 = rombel reguler, 16 = kelompok mapel pilihan, 51 = ekskul.
 			const jenis = intOrNull(row['jenis_rombel']) ?? 1;
+			if (jenis === 16) {
+				const memberPdIds = (
+					Array.isArray(row['anggota_rombel']) ? (row['anggota_rombel'] as Row[]) : []
+				)
+					.map((member) => str(member, 'peserta_didik_id'))
+					.filter((id): id is string => !!id);
+				const pbRows = Array.isArray(row['pembelajaran']) ? (row['pembelajaran'] as Row[]) : [];
+				for (const pb of pbRows) electiveItems.push({ row: pb, memberPdIds });
+				continue;
+			}
 			if (jenis !== 1) {
 				skipped++;
 				continue;
@@ -1422,10 +1442,23 @@ async function upsertKelasFromRombel(
 			}
 		}
 
+		// Mapel pilihan: buat satu mapel per kelas yang siswanya ikut kelompok itu.
+		for (const { row, memberPdIds } of electiveItems) {
+			const kelasIds = new Set<number>();
+			for (const pdId of memberPdIds) {
+				const placement = result.anggotaMap.get(pdId);
+				if (placement) kelasIds.add(placement.kelasId);
+			}
+			for (const kelasId of kelasIds) {
+				result.pembelajaranItems.push({ kelasId, row, pilihan: true });
+				pilihanMapel++;
+			}
+		}
+
 		sections.push({
 			label: 'Rombongan Belajar',
 			status: 'ok',
-			detail: `${updated} kelas dicocokkan, ${created} kelas baru${skipped ? `, ${skipped} rombel non-reguler dilewati` : ''}, ${result.anggotaMap.size} anggota & ${result.pembelajaranItems.length} pembelajaran terbaca.`
+			detail: `${updated} kelas dicocokkan, ${created} kelas baru${skipped ? `, ${skipped} rombel non-reguler dilewati` : ''}${pilihanMapel ? `, ${pilihanMapel} mapel pilihan dibaca` : ''}, ${result.anggotaMap.size} anggota & ${result.pembelajaranItems.length} pembelajaran terbaca.`
 		});
 	} catch (e) {
 		sections.push({
@@ -1838,12 +1871,18 @@ async function syncPesertaDidik(
  * build Dapodik). Sub-mapel (mis. varian agama dengan induk_pembelajaran_id)
  * di-upsert sama seperti mapel biasa agar ter-binding ke kode Dapodik.
  */
-function flattenPembelajaran(items: Array<{ kelasId: number; row: Row }>) {
-	const result: Array<{ kelasId: number; row: Row }> = [];
+type PembelajaranItem = { kelasId: number; row: Row; pilihan?: boolean };
+
+function flattenPembelajaran(items: PembelajaranItem[]): PembelajaranItem[] {
+	const result: PembelajaranItem[] = [];
 	for (const item of items) {
 		result.push(item);
 		const subs = Array.isArray(item.row['sub_mapel']) ? (item.row['sub_mapel'] as Row[]) : [];
-		result.push(...flattenPembelajaran(subs.map((row) => ({ kelasId: item.kelasId, row }))));
+		result.push(
+			...flattenPembelajaran(
+				subs.map((row) => ({ kelasId: item.kelasId, row, pilihan: item.pilihan }))
+			)
+		);
 	}
 	return result;
 }
@@ -1853,7 +1892,7 @@ function flattenPembelajaran(items: Array<{ kelasId: number; row: Row }>) {
  * upsert rombel (endpoint getPembelajaran tidak tersedia → HTTP 404).
  */
 async function upsertPembelajaran(
-	allItems: Array<{ kelasId: number; row: Row }>,
+	allItems: PembelajaranItem[],
 	validKelasIds: Set<number>,
 	ptkIndex: PegawaiIndex,
 	sections: DapodikSectionLog[]
@@ -1874,7 +1913,7 @@ async function upsertPembelajaran(
 		let incomplete = 0;
 		let skipped = 0;
 
-		for (const { kelasId, row } of items) {
+		for (const { kelasId, row, pilihan } of items) {
 			if (!validKelasIds.has(kelasId)) continue;
 
 			const pembelajaranId = str(row, 'pembelajaran_id');
@@ -1901,9 +1940,8 @@ async function upsertPembelajaran(
 						nama: namaMapel
 					})
 					.onConflictDoUpdate({
-						target: tableDapodikPembelajaran.pembelajaranId,
+						target: [tableDapodikPembelajaran.kelasId, tableDapodikPembelajaran.pembelajaranId],
 						set: {
-							kelasId: sql`excluded.kelas_id`,
 							mataPelajaranId: sql`excluded.mata_pelajaran_id`,
 							nama: sql`excluded.nama`
 						}
@@ -1967,9 +2005,7 @@ async function upsertPembelajaran(
 								...(pengampuId ? { pengampuId } : {})
 							})
 							.where(eq(tableMataPelajaran.id, canonicalRow.id));
-						await db
-							.delete(tableMataPelajaran)
-							.where(eq(tableMataPelajaran.id, existing.id));
+						await db.delete(tableMataPelajaran).where(eq(tableMataPelajaran.id, existing.id));
 						updated++;
 						continue;
 					}
@@ -2012,7 +2048,7 @@ async function upsertPembelajaran(
 					await db.insert(tableMataPelajaran).values({
 						kelasId,
 						nama: namaInsert,
-						jenis: 'wajib',
+						jenis: pilihan ? 'pilihan' : 'wajib',
 						kode: isAgama ? 'PAPB' : '',
 						dapodikPembelajaranId: pembelajaranId,
 						dapodikMataPelajaranId: mapelRefId,

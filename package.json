@@ -1,7 +1,7 @@
 {
 	"name": "rapkumer",
 	"private": true,
-	"version": "2.1.5",
+	"version": "2.1.9",
 	"type": "module",
 	"scripts": {
 		"db:push": "node scripts/migrate-installed-db.mjs",
@@ -25,6 +25,8 @@
 		"version": "node scripts/update-version.mjs",
 		"check": "svelte-kit sync && node scripts/svelte-check-wrapper.mjs",
 		"check:watch": "svelte-kit sync && node scripts/svelte-check-wrapper.mjs --watch",
+		"check:wali-asrama": "node scripts/check-wali-asrama.mjs",
+		"check:wali-asuh-excel": "node scripts/check-wali-asuh-excel.mjs",
 		"tes-bell": "node scripts/test-bell.mjs",
 		"format": "prettier --write .",
 		"lint": "prettier --check . && eslint .",
@@ -64,6 +66,7 @@
 		"@libsql/client": "^0.17.4",
 		"drizzle-orm": "^0.45.2",
 		"exceljs": "^4.4.0",
+		"jsonrepair": "^3.15.0",
 		"pagedjs-cli": "^0.4.3",
 		"pdf-lib": "^1.17.1",
 		"puppeteer-core": "^25.3.0",

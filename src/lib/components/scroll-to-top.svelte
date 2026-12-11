@@ -1,8 +1,7 @@
 <script lang="ts">
 	import Icon from './icon.svelte';
 
-	// The main content area is the element that actually scrolls (layout shell).
-	const SELECTOR = '.max-h-\\[calc\\(100vh-4\\.2rem\\)\\]';
+	const SELECTOR = '[data-scroll-container]';
 
 	let isVisible = $state(false);
 
@@ -27,7 +26,7 @@
 </script>
 
 {#if isVisible}
-	<div class="fab end-6 md:end-12 bottom-24 xl:bottom-6">
+	<div class="fab end-6 bottom-40 md:end-12 md:bottom-24 xl:bottom-6">
 		<button
 			type="button"
 			class="btn btn-lg btn-circle btn-primary"

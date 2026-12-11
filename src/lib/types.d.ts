@@ -42,6 +42,7 @@ interface CoverPrintData {
 
 interface BiodataPrintData {
 	sekolah: {
+		id?: number;
 		nama: string;
 		bgLogoSrc?: string | null;
 		statusKepalaSekolah?: string | null;
@@ -98,6 +99,7 @@ interface BiodataPrintData {
 
 interface RaporPrintData {
 	sekolah: {
+		id?: number;
 		nama: string;
 		alamat: string;
 		bgLogoSrc?: string | null;
@@ -120,6 +122,8 @@ interface RaporPrintData {
 	waliKelas: {
 		nama: string;
 		nip?: string | null;
+		ttdUserId?: number | null;
+		ttdFallbackSekolahId?: number | null;
 	};
 	kepalaSekolah: {
 		nama: string;
@@ -159,6 +163,7 @@ interface RaporPrintData {
 
 interface PiagamPrintData {
 	sekolah: {
+		id?: number;
 		nama: string;
 		jenjang: 'sd' | 'smp' | 'sma' | 'slb' | 'pkbm' | 'srt';
 		jenjangVariant?: string | null;
@@ -205,12 +210,15 @@ interface PiagamPrintData {
 		waliKelas: {
 			nama: string;
 			nip?: string | null;
+			ttdUserId?: number | null;
+			ttdFallbackSekolahId?: number | null;
 		};
 	};
 }
 
 interface KeasramaanPrintData {
 	sekolah: {
+		id?: number;
 		nama: string;
 		alamat: string;
 		logoUrl?: string | null;
@@ -308,6 +316,18 @@ declare module 'exceljs' {
 	}
 
 	export interface Worksheet {
+		rowCount: number;
+		addRow(row: unknown[]): void;
+		mergeCells(range: string): void;
+		getCell(
+			address: string | number,
+			column?: number
+		): {
+			value: unknown;
+			alignment: { horizontal?: string; vertical?: string };
+			font: { bold?: boolean; size?: number };
+			border: Record<string, { style: string; color?: { argb: string } }>;
+		};
 		addRows(rows: Array<unknown>): void;
 		getColumn(index: number): { width?: number };
 		views?: unknown;
