@@ -148,6 +148,7 @@ const PUBLIC_ROUTE_IDS = new Set([
 	'/api/buku-tamu',
 	'/api/auth/zitadel/login',
 	'/api/auth/zitadel/callback',
+	'/auth/sso',
 	'/auth/unlinked-ptk'
 ]);
 

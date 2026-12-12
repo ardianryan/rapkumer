@@ -72,7 +72,7 @@ export const load: PageServerLoad = async ({ locals, url, getClientAddress }) =>
 		sso: {
 			enabled: process.env.SSO_ENABLED !== 'false',
 			buttonText: zitadelConfig.buttonText,
-			loginUrl: '/api/auth/zitadel/login'
+			loginUrl: '/auth/sso'
 		}
 	};
 };

@@ -8,7 +8,12 @@ import {
 } from '$lib/server/zitadel';
 import { isSecureRequest } from '$lib/server/http';
 
-export const GET: RequestHandler = async ({ url, cookies, request }) => {
+export const GET: RequestHandler = async ({ locals, url, cookies, request }) => {
+	// Jika pengguna sudah memiliki sesi lokal aktif, langsung arahkan ke dashboard
+	if (locals.user) {
+		throw redirect(302, '/');
+	}
+
 	const config = getZitadelConfig();
 	if (!config.isConfigured) {
 		throw redirect(303, '/login?error=sso_unconfigured');

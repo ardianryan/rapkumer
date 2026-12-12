@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { redirect } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import db from '$lib/server/db';
@@ -11,6 +12,14 @@ import {
 } from '$lib/server/zitadel';
 import { applySessionCookie, createSession } from '$lib/server/auth';
 import { isSecureRequest } from '$lib/server/http';
+
+function safeEqualState(a: string | undefined, b: string): boolean {
+	if (!a) return false;
+	const bufA = Buffer.from(a, 'utf-8');
+	const bufB = Buffer.from(b, 'utf-8');
+	if (bufA.length !== bufB.length) return false;
+	return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export const GET: RequestHandler = async ({ url, cookies, request, getClientAddress }) => {
 	const config = getZitadelConfig();
@@ -39,7 +48,7 @@ export const GET: RequestHandler = async ({ url, cookies, request, getClientAddr
 	cookies.delete('zitadel_oauth_state', { path: '/' });
 	cookies.delete('zitadel_oauth_verifier', { path: '/' });
 
-	if (!savedState || savedState !== state || !codeVerifier) {
+	if (!safeEqualState(savedState, state) || !codeVerifier) {
 		console.warn('[zitadel callback] State mismatch atau code verifier hilang.');
 		throw redirect(303, '/login?error=invalid_state');
 	}
