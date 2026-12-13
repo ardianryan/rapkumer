@@ -25,9 +25,20 @@
 	}
 
 	interface DraftRow {
-		nilaiAkhir: string;
+		nilaiAkhir: string | number | null;
 		optimalTpIds: number[];
 		perluTpIds: number[];
+	}
+
+	function parseNilaiInput(val: unknown): number | null {
+		if (val === null || val === undefined) return null;
+		if (typeof val === 'number') {
+			return Number.isFinite(val) && val >= 0 && val <= 100 ? val : null;
+		}
+		const str = String(val).replace(',', '.').trim();
+		if (str === '') return null;
+		const num = Number(str);
+		return Number.isFinite(num) && num >= 0 && num <= 100 ? num : null;
 	}
 
 	let {
@@ -203,10 +214,7 @@
 	const filledCount = $derived.by(() => {
 		let count = 0;
 		for (const s of daftarSiswa) {
-			const raw = drafts[s.muridId]?.nilaiAkhir?.trim() ?? '';
-			if (raw === '') continue;
-			const num = Number(raw);
-			if (Number.isFinite(num) && num >= 0 && num <= 100) count++;
+			if (parseNilaiInput(drafts[s.muridId]?.nilaiAkhir) !== null) count++;
 		}
 		return count;
 	});
@@ -214,12 +222,10 @@
 	const payloadJson = $derived.by(() => {
 		const items = daftarSiswa.map((s) => {
 			const d = drafts[s.muridId];
-			const raw = d?.nilaiAkhir?.trim() ?? '';
-			const num = raw === '' ? null : Number(raw);
 			return {
 				muridId: s.muridId,
 				mapelId: s.mapelId,
-				nilaiAkhir: num !== null && Number.isFinite(num) ? num : null,
+				nilaiAkhir: parseNilaiInput(d?.nilaiAkhir),
 				optimalTpIds: d?.optimalTpIds ?? [],
 				perluTpIds: d?.perluTpIds ?? []
 			};
@@ -292,6 +298,11 @@
 							(result.data as { message?: string } | undefined)?.message ??
 							'Gagal menyimpan nilai akhir bypass.';
 						toast(msg, 'error');
+					} else if (result.type === 'error') {
+						toast(
+							result.error?.message ?? 'Terjadi kesalahan saat menyimpan nilai akhir.',
+							'error'
+						);
 					}
 				};
 			}}

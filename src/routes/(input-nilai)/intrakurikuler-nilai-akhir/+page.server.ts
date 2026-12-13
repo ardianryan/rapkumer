@@ -120,9 +120,28 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 	const rawMapelParam = url.searchParams.get('mapel_id');
 	let selectedMapelValue = rawMapelParam ?? (mapelList.length > 0 ? mapelList[0].value : null);
 
-	// Validasi mapel terpilih ada di list
+	// Validasi mapel terpilih ada di list; jika berasal dari kelas lain, cocokkan berdasarkan nama mapel
 	if (selectedMapelValue && !mapelList.some((item) => item.value === selectedMapelValue)) {
-		selectedMapelValue = mapelList.length > 0 ? mapelList[0].value : null;
+		const prevMapelId = Number(selectedMapelValue);
+		let matchedByName: string | null = null;
+		if (Number.isInteger(prevMapelId) && prevMapelId > 0) {
+			const prevMapel = await db.query.tableMataPelajaran.findFirst({
+				columns: { nama: true },
+				where: eq(tableMataPelajaran.id, prevMapelId)
+			});
+			if (prevMapel) {
+				const normPrev = normalizeText(prevMapel.nama);
+				if (isAgamaSubject(prevMapel.nama) && hasAgama) {
+					matchedByName = AGAMA_MAPEL_VALUE;
+				} else if (isPksSubject(prevMapel.nama) && hasPks) {
+					matchedByName = PKS_MAPEL_VALUE;
+				} else {
+					matchedByName =
+						mapelList.find((item) => normalizeText(item.nama) === normPrev)?.value ?? null;
+				}
+			}
+		}
+		selectedMapelValue = matchedByName ?? (mapelList.length > 0 ? mapelList[0].value : null);
 	}
 
 	if (!selectedMapelValue) {

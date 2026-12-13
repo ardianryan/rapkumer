@@ -435,14 +435,16 @@
 			</span>
 		</div>
 	{:else if bypassEnabled && !previewNormalMode}
-		<BypassGrid
-			daftarSiswa={data.daftarSiswa}
-			tpByMapel={data.tpByMapel ?? {}}
-			selectedMapelId={data.selectedMapelId ?? null}
-			totalTp={data.totalTp ?? 0}
-			{searchTerm}
-			{canEdit}
-		/>
+		{#key `${page.data.kelasAktif?.id ?? ''}-${data.selectedMapelValue ?? ''}`}
+			<BypassGrid
+				daftarSiswa={data.daftarSiswa}
+				tpByMapel={data.tpByMapel ?? {}}
+				selectedMapelId={data.selectedMapelId ?? null}
+				totalTp={data.totalTp ?? 0}
+				{searchTerm}
+				{canEdit}
+			/>
+		{/key}
 	{:else}
 		<div
 			class="bg-base-100 dark:bg-base-200 mt-4 overflow-x-auto rounded-md shadow-md dark:shadow-none"
