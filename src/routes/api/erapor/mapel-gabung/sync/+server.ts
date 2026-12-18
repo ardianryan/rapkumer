@@ -2,12 +2,8 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import db from '$lib/server/db';
 import { tableEraporMapelGabungCache } from '$lib/server/db/schema';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
-import {
-	eraporFetch,
-	extractSemesterDigit,
-	getEraporConfig,
-	logEraporSync
-} from '$lib/server/erapor/client';
+import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
+import { buildBridgeSyncContext, resolveRegulerMembership } from '$lib/server/erapor/resolve';
 import {
 	clampDescription400,
 	loadKelasSepuluhMapelGabungData,
@@ -80,27 +76,64 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			group.nm_mapel
 		);
 
-		const semesterDigit = extractSemesterDigit(semesterId);
+		const syncCtx = await buildBridgeSyncContext(config, semesterId);
 
 		const payloads = readyRows.map((r) => {
 			const deskripsi = r.deskripsi.trim()
 				? clampDescription400(r.deskripsi)
 				: resolveDescriptionForScore(r.nilaiRataRata!, templates);
+			const reguler = resolveRegulerMembership(syncCtx, r.nisn);
 			return {
 				muridId: r.muridId,
+				nama: r.nama,
 				payload: {
 					nisn: r.nisn,
 					mata_pelajaran_id: group.mata_pelajaran_id,
-					semester_id: semesterId,
-					semester: semesterDigit,
+					semester_id: syncCtx.semesterId,
+					semester: syncCtx.semesterDigit,
+					...(reguler
+						? {
+								anggota_rombel_id: reguler.anggotaRombelId,
+								rombongan_belajar_id: reguler.rombonganBelajarId
+							}
+						: {}),
 					nilai: r.nilaiRataRata!,
 					predikat_peng: r.predikat,
+					rapor_ke: 1,
 					deskripsi
 				}
 			};
 		});
 
-		// Batch 25-50 items per request
+		const markCacheSynced = async (sent: (typeof payloads)[number], nowIso: string) => {
+			const existing = await db.query.tableEraporMapelGabungCache.findFirst({
+				where: and(
+					eq(tableEraporMapelGabungCache.sekolahId, auth.sekolah.id),
+					eq(tableEraporMapelGabungCache.muridId, sent.muridId),
+					eq(tableEraporMapelGabungCache.eraporMapelId, group.mata_pelajaran_id),
+					eq(tableEraporMapelGabungCache.semesterId, syncCtx.semesterId)
+				)
+			});
+			if (existing) {
+				await db
+					.update(tableEraporMapelGabungCache)
+					.set({ lastSyncedAt: nowIso, updatedAt: nowIso })
+					.where(eq(tableEraporMapelGabungCache.id, existing.id));
+			} else {
+				await db.insert(tableEraporMapelGabungCache).values({
+					sekolahId: auth.sekolah.id,
+					muridId: sent.muridId,
+					eraporMapelId: group.mata_pelajaran_id,
+					semesterId: syncCtx.semesterId,
+					nilaiRataRata: sent.payload.nilai,
+					deskripsi: sent.payload.deskripsi,
+					sumber: 'fallback',
+					lastSyncedAt: nowIso
+				});
+			}
+		};
+
+		// Batch 25-50 items per request; jika 1 batch gagal, fallback kirim per siswa agar 1 error tidak memblokir siswa lain
 		const chunks = chunkArray(payloads, 30);
 		let totalSuccess = 0;
 		let totalFailed = 0;
@@ -126,39 +159,36 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				}
 				responses.push(res);
 				totalSuccess += chunk.length;
-
 				for (const sent of chunk) {
-					const existing = await db.query.tableEraporMapelGabungCache.findFirst({
-						where: and(
-							eq(tableEraporMapelGabungCache.sekolahId, auth.sekolah.id),
-							eq(tableEraporMapelGabungCache.muridId, sent.muridId),
-							eq(tableEraporMapelGabungCache.eraporMapelId, group.mata_pelajaran_id),
-							eq(tableEraporMapelGabungCache.semesterId, semesterId)
-						)
-					});
-					if (existing) {
-						await db
-							.update(tableEraporMapelGabungCache)
-							.set({ lastSyncedAt: nowIso, updatedAt: nowIso })
-							.where(eq(tableEraporMapelGabungCache.id, existing.id));
-					} else {
-						await db.insert(tableEraporMapelGabungCache).values({
-							sekolahId: auth.sekolah.id,
-							muridId: sent.muridId,
-							eraporMapelId: group.mata_pelajaran_id,
-							semesterId,
-							nilaiRataRata: sent.payload.nilai,
-							deskripsi: sent.payload.deskripsi,
-							sumber: 'fallback',
-							lastSyncedAt: nowIso
+					await markCacheSynced(sent, nowIso);
+				}
+			} catch {
+				// Fallback kirim per siswa dalam batch yang gagal
+				for (const entry of chunk) {
+					try {
+						const singleRes = await eraporFetch<{
+							ok?: boolean;
+							error?: string;
+							total_insert?: number;
+							total_update?: number;
+						}>(config, '/nilai-mapel-gabung', {
+							method: 'POST',
+							body: JSON.stringify({ items: [entry.payload] })
 						});
+						if (singleRes.ok === false) {
+							throw new Error(singleRes.error || 'Bridge e-Rapor mengembalikan ok=false.');
+						}
+						totalSuccess += 1;
+						await markCacheSynced(entry, nowIso);
+					} catch (singleErr: unknown) {
+						totalFailed += 1;
+						const msg = singleErr instanceof Error ? singleErr.message : String(singleErr);
+						errors.push(`${entry.nama} (${entry.payload.nisn}): ${msg}`);
 					}
 				}
-			} catch (err: unknown) {
-				totalFailed += chunk.length;
-				const msg = err instanceof Error ? err.message : String(err);
-				errors.push(msg);
-				responses.push({ error: msg });
+				if (errors.length > 0) {
+					responses.push({ partialErrors: errors.slice(-chunk.length) });
+				}
 			}
 		}
 
