@@ -11,6 +11,7 @@ import {
 import { resolveSekolahAcademicContext } from '$lib/server/db/academic';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
 import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
+import { buildBridgeSyncContext, resolveRegulerMembership } from '$lib/server/erapor/resolve';
 import { and, eq, inArray } from 'drizzle-orm';
 
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -130,35 +131,58 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			return json({ error: 'Koneksi Bridge e-Rapor belum dikonfigurasi.' }, { status: 400 });
 		}
 
+		const syncCtx = await buildBridgeSyncContext(config, semesterId);
+
 		let totalSuccess = 0;
 		let totalFailed = 0;
 		const errors: string[] = [];
 
 		for (const item of readyItems) {
 			try {
+				const resolved = resolveRegulerMembership(syncCtx, item.nisn, mapRombel.eraporRombelId);
+				if (!resolved || !resolved.anggotaRombelId || !resolved.rombonganBelajarId) {
+					throw new Error(
+						'Siswa belum ditemukan di anggota-kelas reguler (jenis_rombel = 1) e-Rapor.'
+					);
+				}
+
 				if (body.type === 'kehadiran' || body.type === 'both') {
-					await eraporFetch(config, '/kehadiran', {
+					const kehRes = await eraporFetch<{ ok?: boolean; error?: string }>(config, '/kehadiran', {
 						method: 'POST',
 						body: JSON.stringify({
-							semester_id: semesterId,
-							rombongan_belajar_id: mapRombel.eraporRombelId,
+							semester_id: syncCtx.semesterId,
+							semester: syncCtx.semesterDigit,
+							anggota_rombel_id: resolved.anggotaRombelId,
+							rombongan_belajar_id: resolved.rombonganBelajarId,
 							nisn: item.nisn,
 							sakit: item.sakit,
 							izin: item.izin,
 							tanpa_keterangan: item.alfa
 						})
 					});
+					if (kehRes.ok === false) {
+						throw new Error(kehRes.error || 'Gagal menyimpan kehadiran di e-Rapor.');
+					}
 				}
 				if ((body.type === 'catatan' || body.type === 'both') && item.catatan) {
-					await eraporFetch(config, '/catatan-wali', {
-						method: 'POST',
-						body: JSON.stringify({
-							semester_id: semesterId,
-							rombongan_belajar_id: mapRombel.eraporRombelId,
-							nisn: item.nisn,
-							catatan: item.catatan
-						})
-					});
+					const catRes = await eraporFetch<{ ok?: boolean; error?: string }>(
+						config,
+						'/catatan-wali',
+						{
+							method: 'POST',
+							body: JSON.stringify({
+								semester_id: syncCtx.semesterId,
+								semester: syncCtx.semesterDigit,
+								rombongan_belajar_id: resolved.rombonganBelajarId,
+								anggota_rombel_id: resolved.anggotaRombelId,
+								nisn: item.nisn,
+								catatan: item.catatan
+							})
+						}
+					);
+					if (catRes.ok === false) {
+						throw new Error(catRes.error || 'Gagal menyimpan catatan wali di e-Rapor.');
+					}
 				}
 				totalSuccess += 1;
 			} catch (err: unknown) {

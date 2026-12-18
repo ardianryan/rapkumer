@@ -87,6 +87,41 @@ export interface EraporMapelGabungResponse {
 	excluded_by_tingkat: Record<string, number[]>;
 }
 
+export interface EraporPembelajaran {
+	pembelajaran_id?: string;
+	rombongan_belajar_id: string;
+	mata_pelajaran_id: number | string;
+	semester_id?: string;
+	jenis_rombel?: number | string;
+	nm_kelas?: string;
+}
+
+export interface EraporAnggotaKelas {
+	anggota_rombel_id: string;
+	rombongan_belajar_id: string;
+	peserta_didik_id?: string;
+	nisn?: string | null;
+	jenis_rombel?: number | string;
+	semester_id?: string;
+}
+
+/**
+ * Mengekstrak 1 digit semester ('1' Ganjil / '2' Genap) dari semester_id (mis. '20261' -> '1').
+ */
+export function extractSemesterDigit(semesterId: string): '1' | '2' {
+	const cleaned = semesterId.trim();
+	const lastChar = cleaned.slice(-1);
+	if (lastChar === '1' || lastChar === '2') return lastChar;
+	throw new Error(`Format semester_id tidak valid ("${semesterId}"), harus diakhiri "1" atau "2".`);
+}
+
+export function computePredikatPeng(nilai: number): 'A' | 'B' | 'C' | 'D' {
+	if (nilai >= 90) return 'A';
+	if (nilai >= 80) return 'B';
+	if (nilai >= 70) return 'C';
+	return 'D';
+}
+
 /**
  * Normalizes e-Rapor Bridge base URL so both `https://host` and `https://host/bridge`
  * resolve to `https://host/bridge`.
@@ -322,6 +357,22 @@ export function fetchEraporKelompokKokurikuler(config: EraporConfig, semesterId?
 
 export function fetchEraporP5Subdimensi(config: EraporConfig) {
 	return fetchAllPaginated<EraporP5Subdimensi>(config, '/p5-subdimensi');
+}
+
+export function fetchEraporPembelajaran(config: EraporConfig, semesterId?: string) {
+	return fetchAllPaginated<EraporPembelajaran>(
+		config,
+		'/pembelajaran',
+		semesterId ? { semester: semesterId } : {}
+	);
+}
+
+export function fetchEraporAnggotaKelas(config: EraporConfig, semesterId?: string) {
+	return fetchAllPaginated<EraporAnggotaKelas>(
+		config,
+		'/anggota-kelas',
+		semesterId ? { semester: semesterId } : {}
+	);
 }
 
 const mapelGabungCache = new Map<string, { fetchedAt: number; data: EraporMapelGabungResponse }>();

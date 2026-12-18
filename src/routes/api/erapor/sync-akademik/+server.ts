@@ -10,8 +10,14 @@ import {
 	tableNilaiAkhirMapel
 } from '$lib/server/db/schema';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
-import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
+import {
+	computePredikatPeng,
+	eraporFetch,
+	getEraporConfig,
+	logEraporSync
+} from '$lib/server/erapor/client';
 import { getMapelGabungRules, isKelasSepuluh } from '$lib/server/erapor/mapel-gabung';
+import { buildBridgeSyncContext, resolveMapelMembership } from '$lib/server/erapor/resolve';
 import { and, eq } from 'drizzle-orm';
 
 interface CapaianTpEntry {
@@ -204,39 +210,89 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			return json({ error: 'Koneksi Bridge e-Rapor belum dikonfigurasi.' }, { status: 400 });
 		}
 
+		// Cek awal health, pembelajaran, dan anggota-kelas (di-cache selama proses sync)
+		const syncCtx = await buildBridgeSyncContext(config, semesterId);
+		const eraporMapelIdNum = Number(mapMapel.eraporMapelId);
+
 		let totalSuccess = 0;
 		let totalFailed = 0;
 		const errors: string[] = [];
 
 		for (const item of readyItems) {
 			try {
+				// Pre-send check: pastikan anggota_rombel_id & rombongan_belajar_id cocok dengan pembelajaran
+				const resolved = resolveMapelMembership(
+					syncCtx,
+					item.nisn,
+					eraporMapelIdNum,
+					mapRombel.eraporRombelId
+				);
+				if (!resolved || !resolved.anggotaRombelId || !resolved.rombonganBelajarId) {
+					throw new Error(
+						'Siswa belum terdaftar di anggota-kelas / pembelajaran e-Rapor untuk mata pelajaran ini.'
+					);
+				}
+
 				if (body.type === 'nilai' || body.type === 'both') {
-					await eraporFetch(config, '/nilai-rapor', {
+					const nilaiRes = await eraporFetch<{
+						ok?: boolean;
+						error?: string;
+						data?: {
+							anggota_rombel_id?: string | null;
+							semester?: string | null;
+						};
+					}>(config, '/nilai-rapor', {
 						method: 'POST',
 						body: JSON.stringify({
-							semester_id: semesterId,
-							rombongan_belajar_id: mapRombel.eraporRombelId,
-							mata_pelajaran_id: mapMapel.eraporMapelId,
 							nisn: item.nisn,
-							nilai_rapor: item.nilaiRapor
+							mata_pelajaran_id: eraporMapelIdNum,
+							semester_id: syncCtx.semesterId,
+							semester: syncCtx.semesterDigit,
+							anggota_rombel_id: resolved.anggotaRombelId,
+							rombongan_belajar_id: resolved.rombonganBelajarId,
+							nilai_peng: item.nilaiRapor!,
+							predikat_peng: computePredikatPeng(item.nilaiRapor!),
+							rapor_ke: 1
 						})
 					});
+
+					if (nilaiRes.ok === false) {
+						throw new Error(nilaiRes.error || 'Bridge e-Rapor mengembalikan ok=false.');
+					}
+					if (
+						nilaiRes.data &&
+						(nilaiRes.data.anggota_rombel_id == null || nilaiRes.data.semester == null)
+					) {
+						throw new Error(
+							'Post-send check gagal: anggota_rombel_id atau semester bernilai null di respons e-Rapor.'
+						);
+					}
 				}
+
 				if (
 					(body.type === 'deskripsi' || body.type === 'both') &&
 					(item.deskripsiTinggi || item.deskripsiRendah)
 				) {
-					await eraporFetch(config, '/deskripsi', {
-						method: 'POST',
-						body: JSON.stringify({
-							semester_id: semesterId,
-							rombongan_belajar_id: mapRombel.eraporRombelId,
-							mata_pelajaran_id: mapMapel.eraporMapelId,
-							nisn: item.nisn,
-							deskripsi_tinggi: item.deskripsiTinggi,
-							deskripsi_rendah: item.deskripsiRendah
-						})
-					});
+					const deskRes = await eraporFetch<{ ok?: boolean; error?: string }>(
+						config,
+						'/deskripsi',
+						{
+							method: 'POST',
+							body: JSON.stringify({
+								nisn: item.nisn,
+								mata_pelajaran_id: eraporMapelIdNum,
+								semester_id: syncCtx.semesterId,
+								semester: syncCtx.semesterDigit,
+								anggota_rombel_id: resolved.anggotaRombelId,
+								rombongan_belajar_id: resolved.rombonganBelajarId,
+								deskripsi_peng_o: item.deskripsiTinggi,
+								deskripsi_peng_m: item.deskripsiRendah
+							})
+						}
+					);
+					if (deskRes.ok === false) {
+						throw new Error(deskRes.error || 'Gagal menyimpan deskripsi di e-Rapor.');
+					}
 				}
 				totalSuccess += 1;
 			} catch (err: unknown) {

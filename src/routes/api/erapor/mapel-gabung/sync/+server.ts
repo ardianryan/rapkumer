@@ -2,7 +2,12 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import db from '$lib/server/db';
 import { tableEraporMapelGabungCache } from '$lib/server/db/schema';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
-import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
+import {
+	eraporFetch,
+	extractSemesterDigit,
+	getEraporConfig,
+	logEraporSync
+} from '$lib/server/erapor/client';
 import {
 	clampDescription400,
 	loadKelasSepuluhMapelGabungData,
@@ -75,6 +80,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			group.nm_mapel
 		);
 
+		const semesterDigit = extractSemesterDigit(semesterId);
+
 		const payloads = readyRows.map((r) => {
 			const deskripsi = r.deskripsi.trim()
 				? clampDescription400(r.deskripsi)
@@ -85,6 +92,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					nisn: r.nisn,
 					mata_pelajaran_id: group.mata_pelajaran_id,
 					semester_id: semesterId,
+					semester: semesterDigit,
 					nilai: r.nilaiRataRata!,
 					predikat_peng: r.predikat,
 					deskripsi
@@ -105,6 +113,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			try {
 				const res = await eraporFetch<{
 					ok?: boolean;
+					error?: string;
 					total_insert?: number;
 					total_update?: number;
 					mapel_asal_terisi?: number;
@@ -112,6 +121,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					method: 'POST',
 					body: JSON.stringify({ items })
 				});
+				if (res.ok === false) {
+					throw new Error(res.error || 'Bridge e-Rapor mengembalikan ok=false.');
+				}
 				responses.push(res);
 				totalSuccess += chunk.length;
 
