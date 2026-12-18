@@ -12,6 +12,7 @@ import {
 } from '$lib/server/db/schema';
 import { resolveSekolahAcademicContext } from '$lib/server/db/academic';
 import { getAiSettings, withAi429Retry } from '$lib/server/ai';
+import { getAksesMapelUser, needsMapelFilter } from '$lib/server/mapel-access';
 import {
 	fetchEraporMapelGabung,
 	getEraporConfig,
@@ -398,6 +399,213 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 	const rows = params.kelasId ? allRows.filter((r) => r.kelasId === params.kelasId) : allRows;
 
 	return { group, groups, fromBridge, kelasList: kelasSepuluh, monitoring, rows };
+}
+
+export interface ClassDashboardMapelGabungGroup {
+	eraporMapelId: number;
+	namaGrup: string;
+	shortName: string;
+	kelasId: number;
+	kelasNama: string;
+	totalMurid: number;
+	muridLengkapNilai: number;
+	muridAdaNilai: number;
+	rataRataKelas: number | null;
+	isComplete: boolean;
+	mapelAsalStats: Array<{
+		mataPelajaranId: number;
+		namaMapel: string;
+		guruNama: string | null;
+		terisi: number;
+		totalMurid: number;
+		persentase: number;
+	}>;
+	students: Array<{
+		muridId: number;
+		nisn: string;
+		nama: string;
+		scores: Array<{ namaMapel: string; nilai: number | null }>;
+		nilaiRataRata: number | null;
+		predikat: string;
+	}>;
+}
+
+export async function loadKelasAktifMapelGabungDashboard(params: {
+	sekolahId: number;
+	kelas: { id: number; nama: string; fase: string | null };
+	user?: {
+		id: number;
+		type?: string;
+		kelasId?: number | null;
+		pegawaiId?: number | null;
+		mataPelajaranId?: number | null;
+	} | null;
+}): Promise<ClassDashboardMapelGabungGroup[]> {
+	if (!isKelasSepuluh(params.kelas.nama, params.kelas.fase)) {
+		return [];
+	}
+
+	const groups = DEFAULT_MAPEL_GABUNG_RULES.groups.filter(
+		(g) => Number(g.tingkat_pendidikan_id) === 10
+	);
+	if (groups.length === 0) return [];
+
+	const [muridRows, mapelRows, mapMapels] = await Promise.all([
+		db.query.tableMurid.findMany({
+			columns: { id: true, nama: true, nisn: true },
+			where: eq(tableMurid.kelasId, params.kelas.id),
+			orderBy: asc(tableMurid.nama)
+		}),
+		db.query.tableMataPelajaran.findMany({
+			columns: { id: true, kelasId: true, nama: true },
+			with: { pengampu: { columns: { nama: true } } },
+			where: eq(tableMataPelajaran.kelasId, params.kelas.id)
+		}),
+		db.query.tableEraporMapMapel.findMany({
+			where: eq(tableEraporMapMapel.sekolahId, params.sekolahId)
+		})
+	]);
+
+	if (mapelRows.length === 0) return [];
+
+	const mapelIds = mapelRows.map((m) => m.id);
+	const [lockedRows, sumatifRows] = await Promise.all([
+		db.query.tableNilaiAkhirMapel.findMany({
+			where: inArray(tableNilaiAkhirMapel.mataPelajaranId, mapelIds)
+		}),
+		db.query.tableAsesmenSumatif.findMany({
+			where: inArray(tableAsesmenSumatif.mataPelajaranId, mapelIds)
+		})
+	]);
+
+	const eraporIdBySiakadNama = new Map(
+		mapMapels.map((m) => [normName(m.siakadMapelNama), Number(m.eraporMapelId)])
+	);
+	const lockedByKey = new Map(lockedRows.map((r) => [`${r.muridId}::${r.mataPelajaranId}`, r]));
+	const sumatifByKey = new Map(sumatifRows.map((r) => [`${r.muridId}::${r.mataPelajaranId}`, r]));
+
+	const filterMapel =
+		params.user && needsMapelFilter(params.user, params.kelas.id)
+			? await getAksesMapelUser(params.user, params.kelas.id)
+			: null;
+
+	const results: ClassDashboardMapelGabungGroup[] = [];
+
+	for (const group of groups) {
+		const matchedByAsalId = new Map<
+			number,
+			{ id: number; nama: string; guruNama: string | null }
+		>();
+		for (const m of mapelRows) {
+			const mNorm = normName(m.nama);
+			const mappedEraporId = eraporIdBySiakadNama.get(mNorm);
+			for (const asal of group.mapel_asal) {
+				const asalNorm = normName(asal.nm_mapel);
+				if (
+					mappedEraporId === asal.mata_pelajaran_id ||
+					mNorm === asalNorm ||
+					mNorm.includes(asalNorm)
+				) {
+					matchedByAsalId.set(asal.mata_pelajaran_id, {
+						id: m.id,
+						nama: m.nama,
+						guruNama: m.pengampu?.nama ?? null
+					});
+				}
+			}
+		}
+
+		// Jika guru mapel memiliki filter mapel, tampilkan hanya rumpun yang diampu di kelas ini
+		if (filterMapel) {
+			const teachesGroup = Array.from(matchedByAsalId.values()).some(
+				(m) => filterMapel.ids.has(m.id) || filterMapel.names.has(normName(m.nama))
+			);
+			if (!teachesGroup) continue;
+		}
+
+		const students = muridRows.map((murid) => {
+			const validScores: number[] = [];
+			const scores = group.mapel_asal.map((asal) => {
+				const matched = matchedByAsalId.get(asal.mata_pelajaran_id);
+				let nilai: number | null = null;
+				if (matched) {
+					const locked = lockedByKey.get(`${murid.id}::${matched.id}`);
+					const sumatif = sumatifByKey.get(`${murid.id}::${matched.id}`);
+					const raw =
+						typeof locked?.nilaiAkhir === 'number'
+							? locked.nilaiAkhir
+							: typeof sumatif?.nilaiAkhir === 'number'
+								? sumatif.nilaiAkhir
+								: null;
+					if (raw !== null && Number.isFinite(raw)) {
+						nilai = Math.round(raw * 100) / 100;
+						validScores.push(nilai);
+					}
+				}
+				return { namaMapel: asal.nm_mapel, nilai };
+			});
+
+			const nilaiRataRata =
+				validScores.length > 0
+					? Math.round((validScores.reduce((a, b) => a + b, 0) / validScores.length) * 100) / 100
+					: null;
+
+			return {
+				muridId: murid.id,
+				nisn: murid.nisn?.trim() ?? '',
+				nama: murid.nama,
+				scores,
+				nilaiRataRata,
+				predikat: computePredikat(nilaiRataRata)
+			};
+		});
+
+		const totalMurid = students.length;
+		const muridLengkapNilai = students.filter((s) =>
+			s.scores.every((sc) => sc.nilai !== null)
+		).length;
+		const validAvgs = students.map((s) => s.nilaiRataRata).filter((n): n is number => n !== null);
+		const rataRataKelas =
+			validAvgs.length > 0
+				? Math.round((validAvgs.reduce((a, b) => a + b, 0) / validAvgs.length) * 100) / 100
+				: null;
+
+		const mapelAsalStats = group.mapel_asal.map((asal, idx) => {
+			const matched = matchedByAsalId.get(asal.mata_pelajaran_id);
+			const terisi = students.filter((s) => s.scores[idx]?.nilai !== null).length;
+			return {
+				mataPelajaranId: asal.mata_pelajaran_id,
+				namaMapel: asal.nm_mapel,
+				guruNama: matched?.guruNama ?? null,
+				terisi,
+				totalMurid,
+				persentase: totalMurid > 0 ? Math.round((terisi / totalMurid) * 100) : 0
+			};
+		});
+
+		const shortName = group.nm_mapel.includes('IPA')
+			? 'IPA'
+			: group.nm_mapel.includes('IPS')
+				? 'IPS'
+				: group.nm_mapel;
+
+		results.push({
+			eraporMapelId: group.mata_pelajaran_id,
+			namaGrup: group.nm_mapel,
+			shortName,
+			kelasId: params.kelas.id,
+			kelasNama: params.kelas.nama,
+			totalMurid,
+			muridLengkapNilai,
+			muridAdaNilai: validAvgs.length,
+			rataRataKelas,
+			isComplete: totalMurid > 0 && muridLengkapNilai === totalMurid,
+			mapelAsalStats,
+			students
+		});
+	}
+
+	return results;
 }
 
 const SYSTEM_PROMPT = `Anda adalah asisten kurikulum SMA untuk penyusunan narasi capaian rapor Kurikulum Merdeka.

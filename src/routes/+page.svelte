@@ -6,6 +6,7 @@
 	import RombelMuridStats from '$lib/components/dashboard/rombel-murid-stats.svelte';
 	import MapelEkstrakurikulerStats from '$lib/components/dashboard/mapel-ekstrakurikuler-stats.svelte';
 	import ProgressCard from '$lib/components/dashboard/progress-card.svelte';
+	import MapelGabungClassCard from '$lib/components/dashboard/mapel-gabung-class-card.svelte';
 	import QuickActionsCard from '$lib/components/dashboard/quick-actions-card.svelte';
 	import FavoriteMenusCard from '$lib/components/dashboard/favorite-menus-card.svelte';
 	import { computeNextEventMessage } from '$lib/utils/next-event-message';
@@ -414,6 +415,9 @@
 	<!-- Kolom 2: Progress & Aksi -->
 	<div class="flex flex-col gap-4">
 		<ProgressCard progress={progressStats} />
+		{#if (data.mapelGabungDashboard?.length ?? 0) > 0}
+			<MapelGabungClassCard groups={data.mapelGabungDashboard ?? []} />
+		{/if}
 		<QuickActionsCard />
 	</div>
 </div>

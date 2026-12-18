@@ -17,6 +17,10 @@ import {
 	tableUserFavorites
 } from '$lib/server/db/schema';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import {
+	loadKelasAktifMapelGabungDashboard,
+	type ClassDashboardMapelGabungGroup
+} from '$lib/server/erapor/mapel-gabung';
 
 const AGAMA_BASE_SUBJECT = 'Pendidikan Agama dan Budi Pekerti';
 
@@ -342,16 +346,35 @@ export async function load(event) {
 	}
 
 	const userId = event.locals.user?.id;
-	const favorites = userId
-		? await db.query.tableUserFavorites.findMany({
-				where: eq(tableUserFavorites.userId, userId),
-				orderBy: (fav, { asc }) => [asc(fav.createdAt)]
-			})
-		: [];
+	const kelasAktifObj = (parentData.kelasAktif ?? null) as {
+		id: number;
+		nama: string;
+		fase: string | null;
+	} | null;
+
+	const [favorites, mapelGabungDashboard]: [
+		Awaited<ReturnType<typeof db.query.tableUserFavorites.findMany>>,
+		ClassDashboardMapelGabungGroup[]
+	] = await Promise.all([
+		userId
+			? db.query.tableUserFavorites.findMany({
+					where: eq(tableUserFavorites.userId, userId),
+					orderBy: (fav, { asc }) => [asc(fav.createdAt)]
+				})
+			: Promise.resolve([]),
+		sekolahId && kelasAktifObj
+			? loadKelasAktifMapelGabungDashboard({
+					sekolahId,
+					kelas: kelasAktifObj,
+					user: event.locals.user
+				})
+			: Promise.resolve([])
+	]);
 
 	return {
 		...parentData,
 		favorites,
+		mapelGabungDashboard,
 		statistikDashboard,
 		bellActive: bellRow?.isActive === 1,
 		hariSekolah,
