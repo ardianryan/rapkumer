@@ -222,7 +222,7 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 		return { group, groups, fromBridge, kelasList: kelasSepuluh, monitoring: [], rows: [] };
 	}
 
-	const [muridRows, mapelRows, mapMapels, cachedRows] = await Promise.all([
+	const [muridRowsRaw, mapelRows, mapMapels, cachedRows] = await Promise.all([
 		db.query.tableMurid.findMany({
 			columns: { id: true, nama: true, nisn: true, kelasId: true },
 			where: inArray(tableMurid.kelasId, allKelasXIds),
@@ -244,6 +244,10 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 			)
 		})
 	]);
+
+	const muridRows = [...muridRowsRaw].sort((a, b) =>
+		a.nama.trim().localeCompare(b.nama.trim(), 'id', { sensitivity: 'base' })
+	);
 
 	const mapelIds = mapelRows.map((m) => m.id);
 	const [lockedRows, sumatifRows] =
@@ -450,7 +454,7 @@ export async function loadKelasAktifMapelGabungDashboard(params: {
 	);
 	if (groups.length === 0) return [];
 
-	const [muridRows, mapelRows, mapMapels] = await Promise.all([
+	const [muridRowsRaw, mapelRows, mapMapels] = await Promise.all([
 		db.query.tableMurid.findMany({
 			columns: { id: true, nama: true, nisn: true },
 			where: eq(tableMurid.kelasId, params.kelas.id),
@@ -465,6 +469,10 @@ export async function loadKelasAktifMapelGabungDashboard(params: {
 			where: eq(tableEraporMapMapel.sekolahId, params.sekolahId)
 		})
 	]);
+
+	const muridRows = [...muridRowsRaw].sort((a, b) =>
+		a.nama.trim().localeCompare(b.nama.trim(), 'id', { sensitivity: 'base' })
+	);
 
 	if (mapelRows.length === 0) return [];
 

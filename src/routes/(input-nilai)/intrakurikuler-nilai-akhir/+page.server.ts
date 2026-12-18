@@ -192,11 +192,13 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 		}
 	}
 
-	// Ambil semua murid di kelas
-	const allMurid = await db.query.tableMurid.findMany({
-		where: and(eq(tableMurid.kelasId, kelasAktif.id), eq(tableMurid.sekolahId, sekolahId)),
-		orderBy: [asc(tableMurid.nama)]
-	});
+	// Ambil semua murid di kelas lalu urutkan case-insensitive (selaras dengan STS/Dapodik/e-Rapor)
+	const allMurid = (
+		await db.query.tableMurid.findMany({
+			where: and(eq(tableMurid.kelasId, kelasAktif.id), eq(tableMurid.sekolahId, sekolahId)),
+			orderBy: [asc(tableMurid.nama)]
+		})
+	).sort((a, b) => a.nama.trim().localeCompare(b.nama.trim(), 'id', { sensitivity: 'base' }));
 
 	// Filter jika mapel pilihan
 	let muridFilterIds: Set<number> | null = null;
