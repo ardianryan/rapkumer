@@ -443,7 +443,11 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 			),
 			formatifScore,
 			sumatifScore,
-			nilaiAkhir: locked ? locked.nilaiAkhir : nilaiAkhirCalculated,
+			nilaiAkhir: locked
+				? locked.nilaiAkhir
+				: allowBypassNilaiAkhir
+					? (sumatifScore ?? nilaiAkhirCalculated)
+					: nilaiAkhirCalculated,
 			isLocked: Boolean(locked && locked.status === 'terkunci'),
 			tpOptimal,
 			tpPerluPeningkatan,
