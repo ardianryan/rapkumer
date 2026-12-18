@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import Icon from '$lib/components/icon.svelte';
 	import BypassGrid from '$lib/components/nilai-akhir/bypass-grid.svelte';
+	import MapelGabungDetailModal from '$lib/components/nilai-akhir/mapel-gabung-detail-modal.svelte';
 	import { toast } from '$lib/components/toast.svelte';
 	import { autoSubmit, searchQueryMarker } from '$lib/utils';
 
@@ -33,6 +34,7 @@
 	// Mode Bypass Nilai Akhir (diatur Admin)
 	let isTogglingBypass = $state(false);
 	let previewNormalMode = $state(false);
+	let showGabungModal = $state(false);
 	const bypassEnabled = $derived(Boolean(data.allowBypassNilaiAkhir));
 	const isAdmin = $derived.by(() => {
 		const u = page.data.user as { type?: string } | null | undefined;
@@ -246,7 +248,7 @@
 				</label>
 			{/if}
 
-			{#if bypassEnabled}
+			{#if bypassEnabled && isAdmin}
 				<button
 					type="button"
 					class="btn btn-soft btn-sm shadow-none"
@@ -403,13 +405,27 @@
 
 	<!-- Info Mapel Gabungan Kelas X (IPA / IPS) -->
 	{#if data.mapelGabungGroup}
-		<div class="alert alert-soft alert-info mt-3 py-2 text-xs">
-			<Icon name="info" />
-			<span>
-				<strong>Rumpun Mapel Gabungan Kelas X ({data.mapelGabungGroup.nama}):</strong> Nilai akhir
-				dan capaian TP dari halaman ini otomatis menjadi sumber penggabungan di menu
-				<strong>e-Rapor → Mapel Gabungan (Kelas X)</strong>.
-			</span>
+		<div
+			class="alert alert-soft alert-info mt-3 flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+		>
+			<div class="flex items-center gap-2">
+				<Icon name="info" />
+				<span>
+					<strong>Rumpun Mapel Gabungan Kelas X ({data.mapelGabungGroup.nama}):</strong> Nilai akhir dan
+					capaian TP dari halaman ini otomatis menjadi sumber penggabungan nilai rapor.
+				</span>
+			</div>
+			{#if data.mapelGabungDetail}
+				<button
+					type="button"
+					class="btn btn-xs btn-info shadow-none"
+					onclick={() => (showGabungModal = true)}
+				>
+					<Icon name="eye" class="h-3.5 w-3.5" />
+					Lihat Hasil Gabungan {data.mapelGabungDetail.shortName}
+					({data.mapelGabungDetail.muridLengkapNilai}/{data.mapelGabungDetail.totalMurid})
+				</button>
+			{/if}
 		</div>
 	{/if}
 
@@ -527,6 +543,11 @@
 		</div>
 	{/if}
 </div>
+
+<!-- MODAL: HASIL GABUNGAN MAPEL IPA/IPS -->
+{#if data.mapelGabungDetail}
+	<MapelGabungDetailModal bind:open={showGabungModal} groups={[data.mapelGabungDetail]} />
+{/if}
 
 <!-- MODAL: ATUR BOBOT -->
 <input

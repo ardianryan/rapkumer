@@ -15,7 +15,12 @@ import { ensureNilaiAkhirMapelSchema } from '$lib/server/db/ensure-nilai-akhir-m
 import { fail, redirect } from '@sveltejs/kit';
 import { canAccessKelas } from '$lib/server/kelas-akses';
 import { bolehAksesMapel, getAksesMapelUser, needsMapelFilter } from '$lib/server/mapel-access';
-import { DEFAULT_MAPEL_GABUNG_RULES, isKelasSepuluh } from '$lib/server/erapor/mapel-gabung';
+import {
+	DEFAULT_MAPEL_GABUNG_RULES,
+	isKelasSepuluh,
+	loadKelasAktifMapelGabungDashboard,
+	type ClassDashboardMapelGabungGroup
+} from '$lib/server/erapor/mapel-gabung';
 import { labelVarianUntukMurid, muridAgamaKey } from '$lib/server/mapel-picker';
 import { agamaMapelOptions, pksMapelOptions } from '$lib/statics';
 import { and, asc, eq, inArray } from 'drizzle-orm';
@@ -64,6 +69,7 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 			lockedAt: null,
 			allowBypassNilaiAkhir: false,
 			mapelGabungGroup: null,
+			mapelGabungDetail: null as ClassDashboardMapelGabungGroup | null,
 			tpByMapel: {} as Record<
 				number,
 				Array<{ id: number; deskripsi: string; lingkupMateri: string | null }>
@@ -155,6 +161,7 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 			lockedAt: null,
 			allowBypassNilaiAkhir,
 			mapelGabungGroup: null,
+			mapelGabungDetail: null as ClassDashboardMapelGabungGroup | null,
 			tpByMapel: {} as Record<
 				number,
 				Array<{ id: number; deskripsi: string; lingkupMateri: string | null }>
@@ -453,6 +460,7 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 		targetMapel?.nama ?? (isAgama ? AGAMA_BASE_SUBJECT : isPks ? PKS_BASE_SUBJECT : '');
 
 	let mapelGabungGroup: { id: number; nama: string } | null = null;
+	let mapelGabungDetail: ClassDashboardMapelGabungGroup | null = null;
 	if (isKelasSepuluh(kelasAktif.nama, kelasAktif.fase) && resolvedTargetNama) {
 		const normTarget = normalizeText(resolvedTargetNama).replace(/[^a-z0-9]/g, '');
 		for (const grp of DEFAULT_MAPEL_GABUNG_RULES.groups) {
@@ -465,6 +473,15 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 				mapelGabungGroup = { id: grp.mata_pelajaran_id, nama: grp.nm_mapel };
 				break;
 			}
+		}
+		if (mapelGabungGroup) {
+			const gabungGroups = await loadKelasAktifMapelGabungDashboard({
+				sekolahId,
+				kelas: { id: kelasAktif.id, nama: kelasAktif.nama, fase: kelasAktif.fase ?? null },
+				user: null
+			});
+			mapelGabungDetail =
+				gabungGroups.find((g) => g.eraporMapelId === mapelGabungGroup!.id) ?? null;
 		}
 	}
 
@@ -483,6 +500,7 @@ export const load: PageServerLoad = async ({ parent, url, locals }) => {
 		totalTp: tpRows.length,
 		allowBypassNilaiAkhir,
 		mapelGabungGroup,
+		mapelGabungDetail,
 		tpByMapel: tpByMapelRecord
 	};
 };
