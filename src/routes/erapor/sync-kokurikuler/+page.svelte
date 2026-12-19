@@ -23,6 +23,7 @@
 		totalData: number;
 		totalSuccess: number;
 		totalFailed: number;
+		totalEnrolled?: number;
 		errors: string[];
 	} | null>(null);
 
@@ -77,8 +78,10 @@
 			const json = await res.json();
 			if (!res.ok) throw new Error(json.error || 'Gagal sinkronisasi ke e-Rapor');
 			pushResult = json;
+			const enrolledNote =
+				json.totalEnrolled > 0 ? ` (${json.totalEnrolled} otomatis didaftarkan ke kelompok)` : '';
 			toast(
-				`Sinkronisasi ${json.status}: ${json.totalSuccess}/${json.totalData} siswa berhasil.`,
+				`Sinkronisasi ${json.status}: ${json.totalSuccess}/${json.totalData} siswa berhasil.${enrolledNote}`,
 				json.totalFailed === 0 ? 'success' : 'warning'
 			);
 		} catch (err: unknown) {
@@ -223,6 +226,11 @@
 				<div class="font-bold">
 					Hasil Sinkronisasi ({pushResult.status}): {pushResult.totalSuccess} berhasil,
 					{pushResult.totalFailed} gagal dari {pushResult.totalData} siswa.
+					{#if (pushResult.totalEnrolled ?? 0) > 0}
+						<span class="font-normal">
+							({pushResult.totalEnrolled} siswa otomatis didaftarkan ke kelompok kokurikuler)
+						</span>
+					{/if}
 				</div>
 				{#if pushResult.errors.length > 0}
 					<ul class="mt-1 list-disc pl-4">

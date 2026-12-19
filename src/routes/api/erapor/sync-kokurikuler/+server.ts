@@ -255,8 +255,51 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		const chunks = chunkArray(readyPayloads, 50);
 		let totalSuccess = 0;
 		let totalFailed = 0;
+		let totalEnrolled = 0;
 		const errors: string[] = [];
 		const responses: unknown[] = [];
+
+		type KokurikulerBridgeResponse = {
+			ok?: boolean;
+			total_siswa?: number;
+			total_enrolled?: number;
+			total_skipped?: number;
+			skipped?: Array<{
+				index?: number;
+				peserta_didik_id?: string;
+				nisn?: string;
+				reason?: string;
+			}>;
+			error?: string;
+		};
+
+		const recordBridgeResponse = (
+			res: KokurikulerBridgeResponse,
+			chunkItems: typeof readyPayloads
+		) => {
+			if (res.ok === false) {
+				throw new Error(res.error || 'Bridge e-Rapor mengembalikan ok=false.');
+			}
+			const skippedCount = Number(res.total_skipped ?? res.skipped?.length ?? 0);
+			const successCount =
+				typeof res.total_siswa === 'number'
+					? res.total_siswa
+					: Math.max(0, chunkItems.length - skippedCount);
+
+			totalSuccess += successCount;
+			totalFailed += skippedCount;
+			totalEnrolled += Number(res.total_enrolled ?? 0);
+
+			if (Array.isArray(res.skipped)) {
+				for (const s of res.skipped) {
+					const matched = typeof s.index === 'number' ? chunkItems[s.index] : undefined;
+					const label = matched
+						? `${matched._meta.nama} (${matched._meta.kelasNama}, ${matched.nisn})`
+						: s.nisn || s.peserta_didik_id || 'Siswa';
+					errors.push(`${label}: ${s.reason || 'Dilewati oleh e-Rapor'}`);
+				}
+			}
+		};
 
 		for (const chunk of chunks) {
 			const cleanBatch = chunk.map((item) => ({
@@ -266,21 +309,40 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			}));
 
 			try {
-				const res = await eraporFetch<{
-					ok?: boolean;
-					total_siswa?: number;
-					error?: string;
-				}>(config, '/nilai-kokurikuler', {
+				const res = await eraporFetch<KokurikulerBridgeResponse>(config, '/nilai-kokurikuler', {
 					method: 'POST',
 					body: JSON.stringify(cleanBatch)
 				});
+				recordBridgeResponse(res, chunk);
 				responses.push(res);
-				totalSuccess += chunk.length;
-			} catch (err: unknown) {
-				const msg = err instanceof Error ? err.message : String(err);
-				totalFailed += chunk.length;
-				errors.push(msg);
-				responses.push({ error: msg });
+			} catch {
+				// Fallback kirim per siswa jika 1 batch gagal HTTP error
+				for (const entry of chunk) {
+					try {
+						const singleRes = await eraporFetch<KokurikulerBridgeResponse>(
+							config,
+							'/nilai-kokurikuler',
+							{
+								method: 'POST',
+								body: JSON.stringify([
+									{
+										semester_id: entry.semester_id,
+										nisn: entry.nisn,
+										nilai: entry.nilai
+									}
+								])
+							}
+						);
+						recordBridgeResponse(singleRes, [entry]);
+					} catch (singleErr: unknown) {
+						totalFailed += 1;
+						const msg = singleErr instanceof Error ? singleErr.message : String(singleErr);
+						errors.push(`${entry._meta.nama} (${entry._meta.kelasNama}, ${entry.nisn}): ${msg}`);
+					}
+				}
+				if (errors.length > 0) {
+					responses.push({ partialErrors: errors.slice(-chunk.length) });
+				}
 			}
 		}
 
@@ -300,7 +362,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					nisn: p.nisn,
 					nilai: p.nilai
 				})),
-				totalBatches: chunks.length
+				totalBatches: chunks.length,
+				totalEnrolled
 			},
 			responseBody: responses,
 			status,
@@ -314,7 +377,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			totalData: readyPayloads.length,
 			totalSuccess,
 			totalFailed,
-			errors
+			totalEnrolled,
+			errors: errors.slice(0, 50)
 		});
 	} catch (err: unknown) {
 		const msg = err instanceof Error ? err.message : String(err);
