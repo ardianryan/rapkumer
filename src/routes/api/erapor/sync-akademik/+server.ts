@@ -233,6 +233,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					);
 				}
 
+				const idMinat = resolved.jenisRombel === 16 ? '16' : '1';
+
 				if (body.type === 'nilai' || body.type === 'both') {
 					const nilaiRes = await eraporFetch<{
 						ok?: boolean;
@@ -240,6 +242,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 						data?: {
 							anggota_rombel_id?: string | null;
 							semester?: string | null;
+							id_minat?: string | number | null;
 						};
 					}>(config, '/nilai-rapor', {
 						method: 'POST',
@@ -253,7 +256,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 							nilai_peng: item.nilaiRapor!,
 							predikat_peng: computePredikatPeng(item.nilaiRapor!),
 							rapor_ke: 1,
-							is_kirim: 1
+							is_kirim: 1,
+							id_minat: idMinat
 						})
 					});
 
@@ -262,10 +266,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					}
 					if (
 						nilaiRes.data &&
-						(nilaiRes.data.anggota_rombel_id == null || nilaiRes.data.semester == null)
+						(nilaiRes.data.anggota_rombel_id == null ||
+							nilaiRes.data.semester == null ||
+							nilaiRes.data.id_minat == null)
 					) {
 						throw new Error(
-							'Post-send check gagal: anggota_rombel_id atau semester bernilai null di respons e-Rapor.'
+							'Post-send check gagal: anggota_rombel_id, semester, atau id_minat bernilai null di respons e-Rapor.'
 						);
 					}
 				}
@@ -280,6 +286,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 						data?: {
 							deskripsi_peng_m?: string | null;
 							deskripsi_ket_m?: string | null;
+							id_minat?: string | number | null;
 						};
 					}>(config, '/deskripsi', {
 						method: 'POST',
@@ -290,6 +297,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 							semester: syncCtx.semesterDigit,
 							anggota_rombel_id: resolved.anggotaRombelId,
 							rombongan_belajar_id: resolved.rombonganBelajarId,
+							id_minat: idMinat,
 							deskripsi_peng_o: '',
 							deskripsi_peng_m: item.deskripsiTinggi,
 							deskripsi_ket_o: '',
@@ -298,6 +306,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					});
 					if (deskRes.ok === false) {
 						throw new Error(deskRes.error || 'Gagal menyimpan deskripsi di e-Rapor.');
+					}
+					if (deskRes.data && deskRes.data.id_minat == null) {
+						throw new Error(
+							'Post-send check gagal: data.id_minat bernilai null pada respons deskripsi e-Rapor.'
+						);
 					}
 					if (deskRes.data && item.deskripsiTinggi && !deskRes.data.deskripsi_peng_m?.trim()) {
 						throw new Error(

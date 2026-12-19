@@ -107,6 +107,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					predikat_peng: r.predikat,
 					rapor_ke: 1,
 					is_kirim: 1,
+					id_minat: '1',
 					deskripsi,
 					deskripsi_peng_o: '',
 					deskripsi_peng_m: split.tinggi,

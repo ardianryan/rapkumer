@@ -156,12 +156,15 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 						throw new Error('Belum terdaftar di anggota-kelas / pembelajaran e-Rapor.');
 					}
 
+					const idMinat = resolved.jenisRombel === 16 ? '16' : '1';
+
 					const deskRes = await eraporFetch<{
 						ok?: boolean;
 						error?: string;
 						data?: {
 							deskripsi_peng_m?: string | null;
 							deskripsi_ket_m?: string | null;
+							id_minat?: string | number | null;
 						};
 					}>(config, '/deskripsi', {
 						method: 'POST',
@@ -172,6 +175,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 							semester: syncCtx.semesterDigit,
 							anggota_rombel_id: resolved.anggotaRombelId,
 							rombongan_belajar_id: resolved.rombonganBelajarId,
+							id_minat: idMinat,
 							deskripsi_peng_o: '',
 							deskripsi_peng_m: tinggi,
 							deskripsi_ket_o: '',
@@ -180,6 +184,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					});
 					if (deskRes.ok === false) {
 						throw new Error(deskRes.error || 'Gagal menyimpan deskripsi di e-Rapor.');
+					}
+					if (deskRes.data && deskRes.data.id_minat == null) {
+						throw new Error(
+							'Post-send check gagal: data.id_minat bernilai null pada respons deskripsi e-Rapor.'
+						);
 					}
 					totalSuccess += 1;
 				} catch (err: unknown) {
