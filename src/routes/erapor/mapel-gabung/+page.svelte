@@ -388,12 +388,13 @@
 					{:else}
 						<Icon name="sparkles" class="h-4 w-4" />
 					{/if}
-					Generate 4 Template AI (1× Panggil)
+					Generate Template AI
 				</button>
 				<button
 					type="button"
 					class="btn btn-xs sm:btn-sm btn-soft btn-secondary"
 					disabled={applyingTemplates || readyToSyncCount === 0}
+					title="Menyusun deskripsi rapor otomatis sesuai capaian tiap siswa"
 					onclick={handleApplyTemplates}
 				>
 					{#if applyingTemplates}
@@ -401,7 +402,7 @@
 					{:else}
 						<Icon name="check" class="h-4 w-4" />
 					{/if}
-					Terapkan ke Semua Siswa
+					Generate & Terapkan Deskripsi
 				</button>
 			</div>
 

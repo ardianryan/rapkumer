@@ -11,9 +11,11 @@ import {
 import { buildBridgeSyncContext, resolveRegulerMembership } from '$lib/server/erapor/resolve';
 import {
 	clampDescription400,
+	composeExplicitMapelDescription,
 	loadKelasSepuluhMapelGabungData,
 	loadMapelGabungTemplates,
-	resolveDescriptionForScore
+	resolveDescriptionForScore,
+	summarizeUniqueTpWithAi
 } from '$lib/server/erapor/mapel-gabung';
 import { and, eq } from 'drizzle-orm';
 
@@ -83,10 +85,28 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
 		const syncCtx = await buildBridgeSyncContext(config, semesterId);
 
+		// Untuk siswa yang cache deskripsinya kosong, siapkan ringkasan TP (1x panggil) + fallback template
+		const missingCacheTps: string[] = [];
+		for (const r of readyRows) {
+			if (!r.deskripsi.trim()) {
+				for (const d of r.mapelAsalDetails) {
+					if (d.optimalTps?.length) missingCacheTps.push(d.optimalTps[0]);
+					if (d.perluTps?.length) missingCacheTps.push(d.perluTps[0]);
+				}
+			}
+		}
+		const { map: tpSummaryMap } =
+			missingCacheTps.length > 0
+				? await summarizeUniqueTpWithAi(auth.user, missingCacheTps)
+				: { map: new Map<string, string>() };
+
 		const payloads = readyRows.map((r) => {
-			const deskripsi = r.deskripsi.trim()
-				? clampDescription400(r.deskripsi)
-				: resolveDescriptionForScore(r.nilaiRataRata!, templates);
+			let deskripsi = r.deskripsi.trim() ? clampDescription400(r.deskripsi) : '';
+			if (!deskripsi) {
+				deskripsi =
+					composeExplicitMapelDescription(group.nm_mapel, r.mapelAsalDetails, tpSummaryMap) ??
+					resolveDescriptionForScore(r.nilaiRataRata!, templates);
+			}
 			const split = splitCombinedDescription(deskripsi);
 			const reguler = resolveRegulerMembership(syncCtx, r.nisn);
 			return {

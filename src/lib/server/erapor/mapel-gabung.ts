@@ -104,26 +104,36 @@ interface CapaianTpEntry {
 	status?: 'T' | 'R' | string;
 }
 
-function formatGuruDeskripsi(capaianTpRaw: string | null | undefined): string {
-	if (!capaianTpRaw) return 'Capaian kompetensi sesuai nilai akhir.';
+function parseCapaianTpLists(capaianTpRaw: string | null | undefined): {
+	tList: string[];
+	rList: string[];
+} {
+	if (!capaianTpRaw) return { tList: [], rList: [] };
 	try {
 		const parsed = JSON.parse(capaianTpRaw) as CapaianTpEntry[];
 		if (!Array.isArray(parsed) || parsed.length === 0) {
-			return 'Capaian kompetensi sesuai nilai akhir.';
+			return { tList: [], rList: [] };
 		}
 		const tList = parsed
 			.filter((x) => x.status === 'T' && x.deskripsi)
-			.map((x) => x.deskripsi!.trim());
+			.map((x) => x.deskripsi!.trim())
+			.filter(Boolean);
 		const rList = parsed
 			.filter((x) => x.status === 'R' && x.deskripsi)
-			.map((x) => x.deskripsi!.trim());
-		const parts: string[] = [];
-		if (tList.length > 0) parts.push(`Menguasai: ${tList.join('; ')}`);
-		if (rList.length > 0) parts.push(`Perlu penguatan: ${rList.join('; ')}`);
-		return parts.length > 0 ? parts.join(' | ') : 'Capaian kompetensi sesuai nilai akhir.';
+			.map((x) => x.deskripsi!.trim())
+			.filter(Boolean);
+		return { tList, rList };
 	} catch {
-		return 'Capaian kompetensi sesuai nilai akhir.';
+		return { tList: [], rList: [] };
 	}
+}
+
+function formatGuruDeskripsi(capaianTpRaw: string | null | undefined): string {
+	const { tList, rList } = parseCapaianTpLists(capaianTpRaw);
+	const parts: string[] = [];
+	if (tList.length > 0) parts.push(`Menguasai: ${tList.join('; ')}`);
+	if (rList.length > 0) parts.push(`Perlu penguatan: ${rList.join('; ')}`);
+	return parts.length > 0 ? parts.join(' | ') : 'Capaian kompetensi sesuai nilai akhir.';
 }
 
 export async function getMapelGabungRules(sekolahId: number): Promise<{
@@ -149,6 +159,8 @@ export interface MapelAsalDetail {
 	namaMapel: string;
 	nilai: number | null;
 	deskripsiGuru: string;
+	optimalTps?: string[];
+	perluTps?: string[];
 }
 
 export interface StudentMapelGabungRow {
@@ -303,6 +315,8 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 			);
 			let nilai: number | null = null;
 			let deskripsiGuru = '';
+			let optimalTps: string[] = [];
+			let perluTps: string[] = [];
 
 			if (matchedMapel) {
 				const locked = lockedByKey.get(`${murid.id}::${matchedMapel.id}`);
@@ -318,6 +332,9 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 					validScores.push(nilai);
 				}
 				deskripsiGuru = formatGuruDeskripsi(locked?.capaianTp);
+				const lists = parseCapaianTpLists(locked?.capaianTp);
+				optimalTps = lists.tList;
+				perluTps = lists.rList;
 			}
 
 			if (nilai === null) {
@@ -328,7 +345,9 @@ export async function loadKelasSepuluhMapelGabungData(params: {
 				mataPelajaranId: asal.mata_pelajaran_id,
 				namaMapel: asal.nm_mapel,
 				nilai,
-				deskripsiGuru
+				deskripsiGuru,
+				optimalTps,
+				perluTps
 			});
 		}
 
@@ -959,20 +978,236 @@ Rentang nilai:
 	}
 }
 
+export function deterministicTpShortPhrase(tpText: string, maxWords = 5): string {
+	let cleaned = tpText
+		.trim()
+		.replace(/\s+/g, ' ')
+		.replace(/[.!?;:]+$/, '');
+	const prefixes = [
+		/^peserta didik (?:dapat |mampu |diharapkan dapat )?/i,
+		/^siswa (?:dapat |mampu )?/i,
+		/^(?:memahami|menganalisis|menjelaskan|mengidentifikasi|mendeskripsikan|menerapkan|mengklasifikasikan|mengevaluasi|merancang|memecahkan|menunjukkan|menguasai|membedakan)\s+/i
+	];
+	for (const rx of prefixes) {
+		cleaned = cleaned.replace(rx, '').trim();
+	}
+	const words = cleaned.split(/\s+/).filter(Boolean);
+	const slice = words
+		.slice(0, maxWords)
+		.join(' ')
+		.replace(/[,;:\s]+$/, '');
+	if (!slice) return 'materi utama';
+	return slice.charAt(0).toLowerCase() + slice.slice(1);
+}
+
+function joinIndonesianList(items: string[]): string {
+	if (items.length === 0) return '';
+	if (items.length === 1) return items[0];
+	if (items.length === 2) return `${items[0]} dan ${items[1]}`;
+	return `${items.slice(0, -1).join(', ')}, dan ${items[items.length - 1]}`;
+}
+
+export async function summarizeUniqueTpWithAi(
+	user: { id: number; type: string } | null | undefined,
+	uniqueTps: string[]
+): Promise<{ map: Map<string, string>; usedAi: boolean }> {
+	const map = new Map<string, string>();
+	const deduped = Array.from(new Set(uniqueTps.map((t) => t.trim()).filter(Boolean)));
+	for (const tp of deduped) {
+		map.set(tp, deterministicTpShortPhrase(tp, 5));
+	}
+	if (deduped.length === 0 || !user) {
+		return { map, usedAi: false };
+	}
+
+	const aiSettings = await getAiSettings(user);
+	if (!aiSettings) {
+		return { map, usedAi: false };
+	}
+
+	const numberedList = deduped.map((tp, idx) => `${idx + 1}. ${tp}`).join('\n');
+	const prompt = `Ringkas setiap Tujuan Pembelajaran (TP) berikut menjadi frasa topik inti yang sangat singkat (3-5 kata, huruf kecil di awal, tanpa kata kerja pembuka seperti "memahami/menganalisis", tanpa tanda titik).
+Kembalikan HANYA JSON object dengan key nomor ("1", "2", ...):
+{"1": "frasa singkat", ...}
+
+Daftar TP:
+${numberedList}`;
+
+	const base = (aiSettings.baseUrl || 'https://generativelanguage.googleapis.com').replace(
+		/\/+$/,
+		''
+	);
+	const isGeminiNative = base.includes('generativelanguage.googleapis.com');
+
+	try {
+		const rawText = await withAi429Retry(async () => {
+			const controller = new AbortController();
+			const timer = setTimeout(() => controller.abort(), 30_000);
+			try {
+				let res: Response;
+				if (isGeminiNative) {
+					res = await fetch(`${base}/v1beta/models/${aiSettings.model}:generateContent`, {
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/json',
+							'x-goog-api-key': aiSettings.apiKey
+						},
+						signal: controller.signal,
+						body: JSON.stringify({
+							contents: [{ parts: [{ text: prompt }] }]
+						})
+					});
+				} else {
+					res = await fetch(`${base}/v1/chat/completions`, {
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/json',
+							Authorization: `Bearer ${aiSettings.apiKey}`
+						},
+						signal: controller.signal,
+						body: JSON.stringify({
+							model: aiSettings.model,
+							messages: [{ role: 'user', content: prompt }],
+							temperature: 0.2
+						})
+					});
+				}
+				if (!res.ok) {
+					const errText = await res.text().catch(() => '');
+					const err = new Error(`AI error ${res.status}: ${errText}`) as Error & {
+						status?: number;
+					};
+					err.status = res.status;
+					throw err;
+				}
+				const json = (await res.json()) as Record<string, unknown>;
+				if (isGeminiNative) {
+					const candidates = json.candidates as
+						Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
+					return candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+				}
+				const choices = json.choices as Array<{ message?: { content?: string } }> | undefined;
+				return choices?.[0]?.message?.content ?? '';
+			} finally {
+				clearTimeout(timer);
+			}
+		});
+
+		const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+		if (!jsonMatch) return { map, usedAi: false };
+		const parsed = JSON.parse(jsonMatch[0]) as Record<string, string>;
+		for (let i = 0; i < deduped.length; i++) {
+			const val = parsed[String(i + 1)]?.trim();
+			if (val) {
+				const cleanPhrase = val.replace(/[.!?;:"']+$/, '').trim();
+				if (cleanPhrase) {
+					map.set(deduped[i], cleanPhrase.charAt(0).toLowerCase() + cleanPhrase.slice(1));
+				}
+			}
+		}
+		return { map, usedAi: true };
+	} catch {
+		return { map, usedAi: false };
+	}
+}
+
+function truncateWords(text: string, maxWords: number): string {
+	const words = text.trim().split(/\s+/).filter(Boolean);
+	return words
+		.slice(0, maxWords)
+		.join(' ')
+		.replace(/[,;:\s]+$/, '');
+}
+
+export function composeExplicitMapelDescription(
+	groupName: string,
+	details: MapelAsalDetail[],
+	tpSummaryMap: Map<string, string>
+): string | null {
+	const optimalSubjects = details
+		.filter((d) => (d.optimalTps?.length ?? 0) > 0)
+		.map((d) => ({
+			namaMapel: d.namaMapel,
+			phrase: tpSummaryMap.get(d.optimalTps![0]) || deterministicTpShortPhrase(d.optimalTps![0], 5)
+		}));
+
+	const perluSubjects = details
+		.filter((d) => (d.perluTps?.length ?? 0) > 0)
+		.map((d) => ({
+			namaMapel: d.namaMapel,
+			phrase: tpSummaryMap.get(d.perluTps![0]) || deterministicTpShortPhrase(d.perluTps![0], 5)
+		}));
+
+	if (optimalSubjects.length === 0 && perluSubjects.length === 0) {
+		return null;
+	}
+
+	const shortGroup = groupName.includes('IPA')
+		? 'IPA'
+		: groupName.includes('IPS')
+			? 'IPS'
+			: groupName;
+
+	for (const maxWords of [5, 4, 3, 2]) {
+		const s1List = optimalSubjects.map(
+			(s) => `${s.namaMapel} (${truncateWords(s.phrase, maxWords)})`
+		);
+		const s2List = perluSubjects.map(
+			(s) => `${s.namaMapel} (${truncateWords(s.phrase, maxWords)})`
+		);
+
+		const s1 =
+			s1List.length > 0
+				? `Menunjukkan penguasaan baik pada ${joinIndonesianList(s1List)}.`
+				: `Menunjukkan penguasaan baik pada kompetensi inti rumpun ${shortGroup}.`;
+		const s2 =
+			s2List.length > 0
+				? `Perlu penguatan pada ${joinIndonesianList(s2List)}.`
+				: `Terus tingkatkan konsistensi belajar lintas materi pada rumpun ${shortGroup}.`;
+
+		const combined = `${s1} ${s2}`;
+		if (combined.length <= 400) {
+			return combined;
+		}
+	}
+
+	// Fallback terakhir jika jumlah mapel sangat banyak: sebut nama mapel secara eksplisit
+	const s1Names = optimalSubjects.map((s) => s.namaMapel);
+	const s2Names = perluSubjects.map((s) => s.namaMapel);
+	const s1 =
+		s1Names.length > 0
+			? `Menunjukkan penguasaan baik pada ${joinIndonesianList(s1Names)}.`
+			: `Menunjukkan penguasaan baik pada kompetensi inti rumpun ${shortGroup}.`;
+	const s2 =
+		s2Names.length > 0
+			? `Perlu penguatan pada ${joinIndonesianList(s2Names)}.`
+			: `Terus tingkatkan konsistensi belajar pada rumpun ${shortGroup}.`;
+	return clampDescription400(`${s1} ${s2}`);
+}
+
 export async function applyTemplatesToStudents(params: {
+	user?: { id: number; type: string } | null;
 	sekolahId: number;
 	eraporMapelId: number;
 	semesterId: string;
 	kelasId?: number | null;
 	preserveManual?: boolean;
-}): Promise<{ applied: number; skippedManual: number }> {
+}): Promise<{
+	applied: number;
+	skippedManual: number;
+	tpApplied: number;
+	fallbackApplied: number;
+	usedAi: boolean;
+}> {
 	const { group, rows } = await loadKelasSepuluhMapelGabungData({
 		sekolahId: params.sekolahId,
 		eraporMapelId: params.eraporMapelId,
 		semesterId: params.semesterId,
 		kelasId: params.kelasId ?? null
 	});
-	if (!group) return { applied: 0, skippedManual: 0 };
+	if (!group) {
+		return { applied: 0, skippedManual: 0, tpApplied: 0, fallbackApplied: 0, usedAi: false };
+	}
 
 	const templates = await loadMapelGabungTemplates(
 		params.sekolahId,
@@ -981,9 +1216,24 @@ export async function applyTemplatesToStudents(params: {
 		group.nm_mapel
 	);
 
+	// Kumpulkan seluruh TP unik untuk diringkas 1× oleh AI (atau fallback deterministik)
+	const uniqueTps: string[] = [];
+	for (const r of rows) {
+		if (r.nilaiRataRata === null) continue;
+		if (params.preserveManual !== false && r.sumber === 'manual') continue;
+		for (const d of r.mapelAsalDetails) {
+			if (d.optimalTps?.length) uniqueTps.push(d.optimalTps[0]);
+			if (d.perluTps?.length) uniqueTps.push(d.perluTps[0]);
+		}
+	}
+
+	const { map: tpSummaryMap, usedAi } = await summarizeUniqueTpWithAi(params.user, uniqueTps);
+
 	const nowIso = new Date().toISOString();
 	let applied = 0;
 	let skippedManual = 0;
+	let tpApplied = 0;
+	let fallbackApplied = 0;
 
 	for (const r of rows) {
 		if (r.nilaiRataRata === null) continue;
@@ -991,7 +1241,27 @@ export async function applyTemplatesToStudents(params: {
 			skippedManual += 1;
 			continue;
 		}
-		const deskripsi = resolveDescriptionForScore(r.nilaiRataRata, templates);
+
+		const explicitDesc = composeExplicitMapelDescription(
+			group.nm_mapel,
+			r.mapelAsalDetails,
+			tpSummaryMap
+		);
+		const deskripsi = explicitDesc ?? resolveDescriptionForScore(r.nilaiRataRata, templates);
+		const sumberValue: 'ai' | 'fallback' = explicitDesc
+			? usedAi
+				? 'ai'
+				: 'fallback'
+			: templates.isStored
+				? 'ai'
+				: 'fallback';
+
+		if (explicitDesc) {
+			tpApplied += 1;
+		} else {
+			fallbackApplied += 1;
+		}
+
 		const existing = await db.query.tableEraporMapelGabungCache.findFirst({
 			where: and(
 				eq(tableEraporMapelGabungCache.sekolahId, params.sekolahId),
@@ -1006,7 +1276,7 @@ export async function applyTemplatesToStudents(params: {
 				.set({
 					nilaiRataRata: r.nilaiRataRata,
 					deskripsi,
-					sumber: templates.isStored ? 'ai' : 'fallback',
+					sumber: sumberValue,
 					updatedAt: nowIso
 				})
 				.where(eq(tableEraporMapelGabungCache.id, existing.id));
@@ -1018,13 +1288,13 @@ export async function applyTemplatesToStudents(params: {
 				semesterId: params.semesterId,
 				nilaiRataRata: r.nilaiRataRata,
 				deskripsi,
-				sumber: templates.isStored ? 'ai' : 'fallback'
+				sumber: sumberValue
 			});
 		}
 		applied += 1;
 	}
 
-	return { applied, skippedManual };
+	return { applied, skippedManual, tpApplied, fallbackApplied, usedAi };
 }
 
 export async function generateMapelGabungDescription(params: {

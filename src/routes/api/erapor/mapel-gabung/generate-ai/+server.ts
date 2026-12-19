@@ -99,6 +99,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				);
 			}
 			const appliedRes = await applyTemplatesToStudents({
+				user: auth.user,
 				sekolahId: auth.sekolah.id,
 				eraporMapelId: group.mata_pelajaran_id,
 				semesterId,
@@ -108,7 +109,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			return json({
 				success: true,
 				...appliedRes,
-				message: `Template diterapkan ke ${appliedRes.applied} siswa (${appliedRes.skippedManual} edit manual dipertahankan).`
+				message: `Deskripsi berhasil diterapkan ke ${appliedRes.applied} siswa (${appliedRes.skippedManual} edit manual dipertahankan).`
 			});
 		}
 
