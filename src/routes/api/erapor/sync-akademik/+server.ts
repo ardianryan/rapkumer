@@ -252,7 +252,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 							rombongan_belajar_id: resolved.rombonganBelajarId,
 							nilai_peng: item.nilaiRapor!,
 							predikat_peng: computePredikatPeng(item.nilaiRapor!),
-							rapor_ke: 1
+							rapor_ke: 1,
+							is_kirim: 1
 						})
 					});
 
@@ -273,25 +274,40 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					(body.type === 'deskripsi' || body.type === 'both') &&
 					(item.deskripsiTinggi || item.deskripsiRendah)
 				) {
-					const deskRes = await eraporFetch<{ ok?: boolean; error?: string }>(
-						config,
-						'/deskripsi',
-						{
-							method: 'POST',
-							body: JSON.stringify({
-								nisn: item.nisn,
-								mata_pelajaran_id: eraporMapelIdNum,
-								semester_id: syncCtx.semesterId,
-								semester: syncCtx.semesterDigit,
-								anggota_rombel_id: resolved.anggotaRombelId,
-								rombongan_belajar_id: resolved.rombonganBelajarId,
-								deskripsi_peng_o: item.deskripsiTinggi,
-								deskripsi_peng_m: item.deskripsiRendah
-							})
-						}
-					);
+					const deskRes = await eraporFetch<{
+						ok?: boolean;
+						error?: string;
+						data?: {
+							deskripsi_peng_m?: string | null;
+							deskripsi_ket_m?: string | null;
+						};
+					}>(config, '/deskripsi', {
+						method: 'POST',
+						body: JSON.stringify({
+							nisn: item.nisn,
+							mata_pelajaran_id: eraporMapelIdNum,
+							semester_id: syncCtx.semesterId,
+							semester: syncCtx.semesterDigit,
+							anggota_rombel_id: resolved.anggotaRombelId,
+							rombongan_belajar_id: resolved.rombonganBelajarId,
+							deskripsi_peng_o: '',
+							deskripsi_peng_m: item.deskripsiTinggi,
+							deskripsi_ket_o: '',
+							deskripsi_ket_m: item.deskripsiRendah
+						})
+					});
 					if (deskRes.ok === false) {
 						throw new Error(deskRes.error || 'Gagal menyimpan deskripsi di e-Rapor.');
+					}
+					if (deskRes.data && item.deskripsiTinggi && !deskRes.data.deskripsi_peng_m?.trim()) {
+						throw new Error(
+							'Post-send check gagal: data.deskripsi_peng_m kosong pada respons e-Rapor.'
+						);
+					}
+					if (deskRes.data && item.deskripsiRendah && !deskRes.data.deskripsi_ket_m?.trim()) {
+						throw new Error(
+							'Post-send check gagal: data.deskripsi_ket_m kosong pada respons e-Rapor.'
+						);
 					}
 				}
 				totalSuccess += 1;

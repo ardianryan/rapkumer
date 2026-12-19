@@ -9,6 +9,7 @@
 	let selectedMapelId = $state<number>(0);
 	let loading = $state(false);
 	let pushing = $state(false);
+	let resyncingAll = $state(false);
 
 	const mapelsForKelas = $derived(data.mapelList.filter((m) => m.kelasId === selectedKelasId));
 
@@ -87,6 +88,27 @@
 			toast(err instanceof Error ? err.message : String(err), 'error');
 		} finally {
 			pushing = false;
+		}
+	}
+
+	async function runResyncAllDescriptions() {
+		resyncingAll = true;
+		try {
+			const res = await fetch('/api/erapor/sync-akademik/resync-descriptions', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ semesterId: data.semesterId })
+			});
+			const json = await res.json();
+			if (!res.ok) throw new Error(json.error || 'Gagal menyinkronkan ulang deskripsi.');
+			toast(
+				`Sinkron ulang deskripsi ${json.status}: ${json.totalSuccess}/${json.totalData} entri berhasil.`,
+				json.totalFailed === 0 ? 'success' : 'warning'
+			);
+		} catch (err: unknown) {
+			toast(err instanceof Error ? err.message : String(err), 'error');
+		} finally {
+			resyncingAll = false;
 		}
 	}
 </script>
@@ -184,6 +206,15 @@
 				onclick={() => runPush('both')}
 			>
 				Kirim Nilai & Deskripsi
+			</button>
+
+			<button
+				type="button"
+				class="btn btn-sm btn-outline btn-secondary"
+				disabled={resyncingAll || pushing}
+				onclick={runResyncAllDescriptions}
+			>
+				{resyncingAll ? 'Menyinkronkan Semua...' : 'Sinkron Ulang Semua Deskripsi'}
 			</button>
 		</div>
 	</div>

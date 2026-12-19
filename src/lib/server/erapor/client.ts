@@ -123,6 +123,30 @@ export function computePredikatPeng(nilai: number): 'A' | 'B' | 'C' | 'D' {
 }
 
 /**
+ * Memecah narasi gabungan 2 kalimat menjadi:
+ * - tinggi (`deskripsi_peng_m`): kalimat pertama (capaian tertinggi)
+ * - rendah (`deskripsi_ket_m`): kalimat kedua (perlu peningkatan)
+ */
+export function splitCombinedDescription(text: string): { tinggi: string; rendah: string } {
+	const cleaned = text.trim().replace(/\s+/g, ' ');
+	if (!cleaned) return { tinggi: '', rendah: '' };
+
+	// Pisahkan berdasarkan batas akhir kalimat (. ! ?) diikuti spasi dan huruf kapital
+	const sentences = cleaned
+		.split(/(?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Þ"'])/)
+		.map((s) => s.trim())
+		.filter(Boolean);
+
+	if (sentences.length <= 1) {
+		return { tinggi: cleaned, rendah: '' };
+	}
+
+	const tinggi = sentences[0];
+	const rendah = sentences.slice(1).join(' ');
+	return { tinggi, rendah };
+}
+
+/**
  * Normalizes e-Rapor Bridge base URL so both `https://host` and `https://host/bridge`
  * resolve to `https://host/bridge`.
  */

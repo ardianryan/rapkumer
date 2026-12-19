@@ -2,7 +2,12 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import db from '$lib/server/db';
 import { tableEraporMapelGabungCache } from '$lib/server/db/schema';
 import { requireEraporAdmin } from '$lib/server/erapor/auth';
-import { eraporFetch, getEraporConfig, logEraporSync } from '$lib/server/erapor/client';
+import {
+	eraporFetch,
+	getEraporConfig,
+	logEraporSync,
+	splitCombinedDescription
+} from '$lib/server/erapor/client';
 import { buildBridgeSyncContext, resolveRegulerMembership } from '$lib/server/erapor/resolve';
 import {
 	clampDescription400,
@@ -82,6 +87,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			const deskripsi = r.deskripsi.trim()
 				? clampDescription400(r.deskripsi)
 				: resolveDescriptionForScore(r.nilaiRataRata!, templates);
+			const split = splitCombinedDescription(deskripsi);
 			const reguler = resolveRegulerMembership(syncCtx, r.nisn);
 			return {
 				muridId: r.muridId,
@@ -100,7 +106,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 					nilai: r.nilaiRataRata!,
 					predikat_peng: r.predikat,
 					rapor_ke: 1,
-					deskripsi
+					is_kirim: 1,
+					deskripsi,
+					deskripsi_peng_o: '',
+					deskripsi_peng_m: split.tinggi,
+					deskripsi_ket_o: '',
+					deskripsi_ket_m: split.rendah
 				}
 			};
 		});
